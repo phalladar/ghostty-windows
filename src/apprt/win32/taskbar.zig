@@ -4,6 +4,7 @@ const c = @import("c.zig");
 const App = @import("App.zig");
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
+const quickpkg = @import("quick.zig");
 
 const log = std.log.scoped(.win32_taskbar);
 
@@ -14,6 +15,8 @@ pub const State = struct {
     list_failed: bool = false,
     icon_added: bool = false,
     balloon_active: bool = false,
+    /// The terminal that the notification on screen is about.
+    notified: ?*Surface = null,
     hidden: bool = false,
 };
 
@@ -21,6 +24,8 @@ const WM_TRAY_CALLBACK = c.WM_APP + 0x40;
 const tray_icon_id: c.UINT = 1;
 const balloon_timer_id: c.UINT_PTR = 0x4754;
 const balloon_timeout_ms: c.UINT = 10 * std.time.ms_per_s;
+/// For a finished command in the terminal that has the focus.
+const focused_timeout_ms: c.UINT = 3 * std.time.ms_per_s;
 const progress_timer_id: c.UINT_PTR = 0x4750;
 const progress_timeout_ms: c.UINT = 15 * std.time.ms_per_s;
 
@@ -207,10 +212,9 @@ pub fn commandFinished(surface: *Surface, value: apprt.Action.Value(.command_fin
     const window = surface.window;
     const app = window.app;
     const config = &app.config;
-    const focused = window.hwnd != null and c.GetForegroundWindow() == window.hwnd;
     switch (config.@"notify-on-command-finish") {
         .never => return,
-        .unfocused => if (focused) return,
+        .unfocused => if (surface.hasFocus()) return,
         .always => {},
     }
     if (value.duration.lte(config.@"notify-on-command-finish-after")) return;
@@ -229,12 +233,20 @@ pub fn commandFinished(surface: *Surface, value: apprt.Action.Value(.command_fin
             std.mem.print(&buf, "Command took {f} and exited with code {d}.", .{ duration, code }) catch return
         else
             std.mem.print(&buf, "Command took {f}.", .{duration}) catch return;
-        notify(app, title, body);
+        notify(surface, title, body);
     }
 }
 
-pub fn notify(app: *App, title: []const u8, body: []const u8) void {
-    if (!app.config.@"desktop-notifications") return;
+/// Show a notification with the title of the terminal above the body.
+pub fn notify(surface: *Surface, title: []const u8, body: []const u8) void {
+    const app = surface.app;
+    const alloc = app.core_app.alloc;
+    const name = surface.getEffectiveTitle() orelse "";
+    const text = if (name.len > 0 and body.len > 0)
+        std.mem.concat(alloc, u8, &.{ name, "\n", body }) catch return
+    else
+        alloc.dupe(u8, if (body.len > 0) body else name) catch return;
+    defer alloc.free(text);
     if (!ensureIcon(app)) return;
     const hwnd = app.msg_hwnd orelse return;
     var data: NOTIFYICONDATAW = .{
@@ -243,7 +255,7 @@ pub fn notify(app: *App, title: []const u8, body: []const u8) void {
         .uFlags = NIF_INFO,
     };
     copyWide(app, &data.szInfoTitle, title);
-    copyWide(app, &data.szInfo, if (body.len == 0) " " else body);
+    copyWide(app, &data.szInfo, if (text.len == 0) " " else text);
     if (loadIcon(app)) |icon| {
         data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
         data.hBalloonIcon = icon;
@@ -257,7 +269,32 @@ pub fn notify(app: *App, title: []const u8, body: []const u8) void {
         return;
     }
     app.taskbar.balloon_active = true;
-    _ = c.SetTimer(hwnd, balloon_timer_id, balloon_timeout_ms, null);
+    app.taskbar.notified = surface;
+    const timeout = if (surface.hasFocus()) focused_timeout_ms else balloon_timeout_ms;
+    _ = c.SetTimer(hwnd, balloon_timer_id, timeout, null);
+}
+
+/// Take back the notification of a terminal that got the focus or is gone.
+pub fn dismiss(surface: *Surface) void {
+    const app = surface.app;
+    if (app.taskbar.notified != surface) return;
+    if (app.taskbar.hidden) if (app.msg_hwnd) |hwnd| {
+        // The icon stays, and an empty text removes the notification.
+        var data: NOTIFYICONDATAW = .{ .hWnd = hwnd, .uID = tray_icon_id, .uFlags = NIF_INFO };
+        _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+    };
+    balloonDone(app);
+}
+
+fn showNotified(app: *App, surface: *Surface) void {
+    const window = surface.window;
+    if (window.parking) return;
+    if (window.quick) {
+        quickpkg.show(app);
+    } else if (window.hwnd) |hwnd| {
+        if (c.IsIconic(hwnd).toBool()) _ = c.ShowWindow(hwnd, c.SW_RESTORE);
+    }
+    surface.present();
 }
 
 pub fn handleMessage(app: *App, msg: c.UINT, wparam: c.WPARAM, lparam: c.LPARAM) bool {
@@ -271,8 +308,10 @@ pub fn handleMessage(app: *App, msg: c.UINT, wparam: c.WPARAM, lparam: c.LPARAM)
             switch (c.loword(lparam)) {
                 NIN_BALLOONTIMEOUT => balloonDone(app),
                 NIN_BALLOONUSERCLICK => {
+                    const surface = app.taskbar.notified;
                     balloonDone(app);
                     showWindows(app);
+                    if (surface) |v| showNotified(app, v);
                 },
                 c.WM_LBUTTONUP => showWindows(app),
                 else => {},
@@ -286,6 +325,7 @@ pub fn handleMessage(app: *App, msg: c.UINT, wparam: c.WPARAM, lparam: c.LPARAM)
 fn balloonDone(app: *App) void {
     if (app.msg_hwnd) |hwnd| _ = c.KillTimer(hwnd, balloon_timer_id);
     app.taskbar.balloon_active = false;
+    app.taskbar.notified = null;
     if (!app.taskbar.hidden) removeIcon(app);
 }
 

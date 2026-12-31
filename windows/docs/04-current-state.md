@@ -55,7 +55,7 @@ config, logs, crash reports, known issues), the "Windows" sections of
 | Dialogs: TaskDialog confirmations, config errors at start and reload, `prompt_title`, `open_config`                                        | done (P3-04)                                                      | `dialogs.zig`                 |
 | IPC: `+new-window`/`+new-tab` via `WM_COPYDATA`, fallback launches a new instance                                                          | done (P4-05); elevated ↔ non-elevated blocked by UIPI (by design) | `ipc.zig`                     |
 | Taskbar progress (OSC 9;4), notifications as tray balloons, `command_finished`, `float_window`, `toggle_visibility`                        | done (P4-06)                                                      | `taskbar.zig`                 |
-| WinRT toast notifications                                                                                                                  | not done (tray balloons used)                                     | P4-06                         |
+| Notifications belong to a terminal: clicking one goes there, its focus takes it back, none for the focused one | done; they go through the notification area icon, not WinRT, so they are gone after 10 s instead of staying | `taskbar.zig` |
 | Terminal inspector below its terminal (`ctrl+shift+i`), draggable divider, `export_terminal_io` | done; drawn at 30 fps on the main thread | `Inspector.zig` |
 | Tab overview (`toggle_tab_overview`) with search | done; the pictures are taken when it opens, not live | `TabOverview.zig` |
 | `check_for_updates`                                              | not implemented (`performAction` returns false)                   | `App.zig` `performAction`     |

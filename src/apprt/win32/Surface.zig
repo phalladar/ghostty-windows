@@ -10,6 +10,7 @@ const terminal = @import("../../terminal/main.zig");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 const statepkg = @import("state.zig");
+const taskbarpkg = @import("taskbar.zig");
 const droppkg = @import("drop.zig");
 const c = @import("c.zig");
 const clipboard = @import("clipboard.zig");
@@ -200,6 +201,7 @@ pub fn deinit(self: *Surface) void {
 fn destroy(self: *Surface) void {
     const alloc = self.app.core_app.alloc;
     log.debug("surface destroy", .{});
+    taskbarpkg.dismiss(self);
 
     self.deinit();
 
@@ -262,6 +264,14 @@ pub fn close(self: *Surface, process_active: bool) void {
     }
     if (process_active and !Window.confirmClose(self.window.hwnd)) return;
     self.window.closeSurface(self);
+}
+
+/// Whether this terminal gets what the user types.
+pub fn hasFocus(self: *const Surface) bool {
+    const hwnd = self.hwnd orelse return false;
+    const focus = c.GetFocus() orelse return false;
+    if (c.GetForegroundWindow() != self.window.hwnd) return false;
+    return focus == hwnd;
 }
 
 pub fn present(self: *Surface) void {
@@ -1211,6 +1221,7 @@ pub fn wndProc(
         c.WM_ERASEBKGND => return 1,
 
         c.WM_SETFOCUS => {
+            taskbarpkg.dismiss(self);
             self.search.focused = false;
             self.inspector.focused = false;
             self.setBellBorder(false);

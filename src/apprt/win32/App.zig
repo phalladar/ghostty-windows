@@ -885,7 +885,11 @@ pub fn performAction(
             taskbarpkg.setProgress(self, surface.window, value);
         },
 
-        .desktop_notification => taskbarpkg.notify(self, value.title, value.body),
+        .desktop_notification => {
+            const surface = targetSurface(target) orelse return false;
+            // As on macOS, not for the terminal that has the focus.
+            if (!surface.hasFocus()) taskbarpkg.notify(surface, value.title, value.body);
+        },
 
         .command_finished => {
             const surface = targetSurface(target) orelse return false;
