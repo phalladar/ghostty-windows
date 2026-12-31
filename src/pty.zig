@@ -545,6 +545,12 @@ const WindowsPty = struct {
         self.size = size;
     }
 
+    /// Make the next setSize apply even if the size is unchanged. Use when
+    /// the pseudo console may have resized itself.
+    pub fn invalidateSize(self: *Pty) void {
+        self.size.ws_row = 0;
+    }
+
     /// Get information about the process(es) attached to the PTY. Returns
     /// `null` if there was an error getting the information or the information
     /// is not available on a particular platform.

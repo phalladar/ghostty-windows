@@ -63,6 +63,13 @@ pub const Backend = union(Kind) {
         }
     }
 
+    /// Forget the size the pty has, so that the next resize always applies.
+    pub fn invalidateSize(self: *Backend) void {
+        switch (self.*) {
+            .exec => |*exec| exec.invalidateSize(),
+        }
+    }
+
     pub fn resize(
         self: *Backend,
         grid_size: renderer.GridSize,
