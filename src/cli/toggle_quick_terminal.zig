@@ -30,7 +30,9 @@ pub const Options = struct {
 /// to be running, as D-Bus will handle launching a new instance if it is not
 /// already running.
 ///
-/// Only supported on GTK.
+/// On Windows, Ghostty must already be running.
+///
+/// Only supported on GTK and Windows.
 ///
 /// Flags:
 ///

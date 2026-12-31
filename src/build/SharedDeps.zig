@@ -703,6 +703,7 @@ pub fn add(
                 step.root_module.linkSystemLibrary("shcore", dynamic_link_opts);
                 step.root_module.linkSystemLibrary("imm32", dynamic_link_opts);
                 step.root_module.linkSystemLibrary("opengl32", dynamic_link_opts);
+                step.root_module.linkSystemLibrary("winmm", dynamic_link_opts);
             },
         }
     }

@@ -412,7 +412,8 @@ pub fn liveSurface(app: *App, surface: *Surface, window: *Window) bool {
         if (s == surface) break true;
     } else false;
     if (!found or surface.window != window) return false;
-    return std.mem.indexOfScalar(*Window, app.windows.items, window) != null;
+    return app.quick.window == window or
+        std.mem.indexOfScalar(*Window, app.windows.items, window) != null;
 }
 
 pub fn openConfig() !void {

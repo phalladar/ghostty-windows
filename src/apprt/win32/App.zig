@@ -18,6 +18,8 @@ const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
 const dialogs = @import("dialogs.zig");
 const ipcpkg = @import("ipc.zig");
+const hotkeyspkg = @import("hotkeys.zig");
+const quickpkg = @import("quick.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -55,6 +57,8 @@ chrome: Window.Chrome = .{},
 com_initialized: bool = false,
 taskbar: taskbarpkg.State = .{},
 ipc: ipcpkg.Server = .{},
+hotkeys: hotkeyspkg.State = .{},
+quick: quickpkg.State = .{},
 
 pub fn init(
     self: *App,
@@ -119,6 +123,8 @@ pub fn init(
 
     self.ipc.init(self) catch |err| log.warn("ipc unavailable err={}", .{err});
     errdefer self.ipc.deinit(self);
+
+    errdefer hotkeyspkg.deinit(self);
 
     try core_app.updateConfig(self, &self.config);
 
@@ -235,10 +241,12 @@ pub fn run(self: *App) !void {
 pub fn terminate(self: *App) void {
     self.quitting = true;
     self.destroyAllWindows();
+    if (self.quick.window) |window| window.destroy();
     self.disarmQuitTimer();
     self.windows.deinit(self.core_app.alloc);
     taskbarpkg.deinit(self);
     self.ipc.deinit(self);
+    hotkeyspkg.deinit(self);
     if (self.msg_hwnd) |hwnd| {
         _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
         _ = c.DestroyWindow(hwnd);
@@ -305,6 +313,10 @@ fn messageWndProc(
             if (self.confirmTerminate(L("Close All Windows?"))) self.destroyAllWindows();
             return 0;
         },
+        c.WM_HOTKEY => {
+            hotkeyspkg.pressed(self, wparam);
+            return 0;
+        },
         c.WM_TIMER => if (wparam == quit_timer_id) {
             log.debug("quit timer expired", .{});
             self.disarmQuitTimer();
@@ -323,6 +335,7 @@ pub fn quit(self: *App) void {
     log.debug("quitting", .{});
     self.disarmQuitTimer();
     self.destroyAllWindows();
+    if (self.quick.window) |window| window.destroy();
     c.PostQuitMessage(0);
 }
 
@@ -392,6 +405,10 @@ pub fn addWindow(self: *App, window: *Window) !void {
 
 pub fn removeWindow(self: *App, window: *Window) void {
     if (self.last_active == window) self.last_active = null;
+    if (self.quick.window == window) {
+        self.quick.window = null;
+        self.quick.visible = false;
+    }
     for (self.windows.items, 0..) |w, i| {
         if (w == window) {
             _ = self.windows.orderedRemove(i);
@@ -399,7 +416,9 @@ pub fn removeWindow(self: *App, window: *Window) void {
         }
     }
 
-    if (self.windows.items.len > 0 or self.quitting) return;
+    if (self.windows.items.len > 0 or self.quick.window != null or self.quitting) return;
+    // As on macOS, stay running while a global keybind can still be used.
+    if (!self.config.@"quit-after-last-window-closed" and self.hotkeys.triggers.items.len > 0) return;
     if (self.config.@"quit-after-last-window-closed" and
         self.config.@"quit-after-last-window-closed-delay" != null) return;
     self.quit();
@@ -544,12 +563,9 @@ fn configChanged(self: *App, target: apprt.Target, config: *const Config) void {
     switch (target) {
         .app => {
             self.chrome = chrome;
-            for (self.windows.items) |window| {
-                window.applyChrome(chrome);
-                window.updateDimming();
-                window.updateBackdrop();
-                window.palette.close();
-            }
+            hotkeyspkg.sync(self);
+            for (self.windows.items) |window| window.configChanged(chrome);
+            if (self.quick.window) |window| window.configChanged(chrome);
         },
         .surface => |core_surface| core_surface.rt_surface.window.applyChrome(chrome),
     }
@@ -661,7 +677,9 @@ pub fn performAction(
 
         .present_terminal => {
             const surface = targetSurface(target) orelse return false;
-            if (surface.window.hwnd) |hwnd| presentWindow(hwnd);
+            if (surface.window.quick) {
+                quickpkg.show(self);
+            } else if (surface.window.hwnd) |hwnd| presentWindow(hwnd);
             surface.present();
         },
 
@@ -808,6 +826,8 @@ pub fn performAction(
             const surface = targetSurface(target) orelse return false;
             taskbarpkg.setFloat(surface.window, value);
         },
+
+        .toggle_quick_terminal => quickpkg.toggle(self),
 
         .toggle_visibility => taskbarpkg.toggleVisibility(self),
 

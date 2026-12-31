@@ -377,6 +377,7 @@ pub const VK_RCONTROL: UINT = 0xA3;
 pub const VK_LMENU: UINT = 0xA4;
 pub const VK_RMENU: UINT = 0xA5;
 
+pub const MAPVK_VSC_TO_VK_EX: UINT = 3;
 pub const MAPVK_VK_TO_VSC_EX: UINT = 4;
 pub const VK_PROCESSKEY: UINT = 0xE5;
 pub const VK_PACKET: UINT = 0xE7;
@@ -386,6 +387,15 @@ pub const GWLP_WNDPROC: c_int = -4;
 pub const KLF_NOTELLSHELL: UINT = 0x80;
 
 pub extern "user32" fn PeekMessageW(msg: *MSG, hwnd: ?HWND, min: UINT, max: UINT, remove: UINT) callconv(.winapi) BOOL;
+pub const WM_HOTKEY: UINT = 0x0312;
+pub const MOD_ALT: UINT = 0x0001;
+pub const MOD_CONTROL: UINT = 0x0002;
+pub const MOD_SHIFT: UINT = 0x0004;
+pub const MOD_WIN: UINT = 0x0008;
+pub const MOD_NOREPEAT: UINT = 0x4000;
+pub extern "user32" fn RegisterHotKey(hwnd: ?HWND, id: c_int, mods: UINT, vk: UINT) callconv(.winapi) BOOL;
+pub extern "user32" fn UnregisterHotKey(hwnd: ?HWND, id: c_int) callconv(.winapi) BOOL;
+pub extern "user32" fn VkKeyScanExW(ch: u16, hkl: ?HKL) callconv(.winapi) i16;
 pub extern "user32" fn GetMessageTime() callconv(.winapi) i32;
 pub extern "user32" fn GetKeyboardLayoutList(n: c_int, list: ?[*]?HKL) callconv(.winapi) c_int;
 pub extern "user32" fn LoadKeyboardLayoutW(id: LPCWSTR, flags: UINT) callconv(.winapi) ?HKL;
@@ -520,6 +530,14 @@ pub const WS_EX_NOACTIVATE: DWORD = 0x08000000;
 pub const LWA_ALPHA: DWORD = 0x00000002;
 pub const HWND_BOTTOM: HWND = @ptrFromInt(1);
 pub const WM_NCHITTEST: UINT = 0x0084;
+pub const HTLEFT: LRESULT = 10;
+pub const HTRIGHT: LRESULT = 11;
+pub const HTTOP: LRESULT = 12;
+pub const HTBOTTOM: LRESULT = 15;
+pub const HWND_TOPMOST: HWND = @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));
+pub const WS_EX_TOPMOST: DWORD = 0x00000008;
+pub const WS_EX_TOOLWINDOW: DWORD = 0x00000080;
+pub const GA_ROOTOWNER: UINT = 3;
 pub const HTTRANSPARENT: LRESULT = -1;
 pub const DT_CALCRECT: UINT = 0x00000400;
 pub extern "user32" fn SetLayeredWindowAttributes(hwnd: HWND, key: COLORREF, alpha: u8, flags: DWORD) callconv(.winapi) BOOL;
@@ -580,3 +598,18 @@ pub const WINDOWCOMPOSITIONATTRIBDATA = extern struct {
 };
 pub const SetWindowCompositionAttribute = *const fn (HWND, *const WINDOWCOMPOSITIONATTRIBDATA) callconv(.winapi) BOOL;
 pub extern "kernel32" fn GetProcAddress(module: HINSTANCE, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
+
+pub const WM_SIZING: UINT = 0x0214;
+pub const WMSZ_LEFT: WPARAM = 1;
+pub const WMSZ_TOP: WPARAM = 3;
+pub const WMSZ_TOPLEFT: WPARAM = 4;
+pub const WMSZ_TOPRIGHT: WPARAM = 5;
+pub const WMSZ_BOTTOMLEFT: WPARAM = 7;
+
+pub const WM_DROPFILES: UINT = 0x0233;
+pub const HDROP = *opaque {};
+pub extern "shell32" fn DragAcceptFiles(hwnd: HWND, accept: BOOL) callconv(.winapi) void;
+pub extern "shell32" fn DragQueryFileW(drop: HDROP, index: UINT, buf: ?[*]u16, len: UINT) callconv(.winapi) UINT;
+pub extern "shell32" fn DragFinish(drop: HDROP) callconv(.winapi) void;
+
+pub extern "winmm" fn mciSendStringW(command: LPCWSTR, result: ?[*]u16, len: UINT, callback: ?HWND) callconv(.winapi) DWORD;

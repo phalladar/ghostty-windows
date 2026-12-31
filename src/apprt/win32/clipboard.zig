@@ -87,6 +87,14 @@ pub fn utf16FromUtf8(alloc: Allocator, text: []const u8) ![:0]u16 {
     return try list.toOwnedSliceSentinel(alloc, 0);
 }
 
+/// Append a path the way PowerShell and cmd both read it as one argument.
+pub fn appendQuotedPath(alloc: Allocator, list: *std.ArrayList(u8), path: []const u8) !void {
+    const quote = std.mem.indexOfAny(u8, path, " \t&()[]{}^=;!'+,`~$%@#") != null;
+    if (quote) try list.append(alloc, '"');
+    try list.appendSlice(alloc, path);
+    if (quote) try list.append(alloc, '"');
+}
+
 pub fn pasteTextFromUtf16(alloc: Allocator, units: []const u16) ![]u8 {
     var list: std.ArrayList(u8) = .empty;
     errdefer list.deinit(alloc);
@@ -236,3 +244,14 @@ const Saved = struct {
         self.formats.deinit(alloc);
     }
 };
+
+test "quote dropped paths" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(alloc);
+    try appendQuotedPath(alloc, &list, "C:\\src\\a.txt");
+    try list.append(alloc, ' ');
+    try appendQuotedPath(alloc, &list, "C:\\My Files\\b.txt");
+    try testing.expectEqualStrings("C:\\src\\a.txt \"C:\\My Files\\b.txt\"", list.items);
+}
