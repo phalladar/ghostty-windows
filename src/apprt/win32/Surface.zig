@@ -542,10 +542,13 @@ fn hoverExitBar(self: *Surface, y: ?i32) void {
 }
 
 fn showLabel(self: *Surface, overlay: *Overlay, text: []const u8, anchor: Overlay.Anchor) void {
+    self.showLabelColor(overlay, text, anchor, Window.Chrome.colorRef(self.app.config.foreground));
+}
+
+fn showLabelColor(self: *Surface, overlay: *Overlay, text: []const u8, anchor: Overlay.Anchor, color: c.COLORREF) void {
     const hwnd = self.hwnd orelse return;
-    const config = &self.app.config;
-    overlay.background = Window.Chrome.colorRef(config.background);
-    overlay.foreground = Window.Chrome.colorRef(config.foreground);
+    overlay.background = Window.Chrome.colorRef(self.app.config.background);
+    overlay.foreground = color;
     overlay.label(self.app.core_app.alloc, hwnd, self.app.instance, text, anchor);
 }
 
@@ -634,10 +637,7 @@ fn showLinkPreview(self: *Surface) void {
 pub fn setReadonly(self: *Surface, readonly: bool) void {
     self.readonly = readonly;
     if (!readonly) return self.readonly_overlay.hide();
-    const overlay = &self.readonly_overlay;
-    self.showLabel(overlay, "Read-only", .{ .x = .right, .y = .top });
-    overlay.foreground = 0x6697CC;
-    if (overlay.hwnd) |hwnd| _ = c.InvalidateRect(hwnd, null, .FALSE);
+    self.showLabelColor(&self.readonly_overlay, "Read-only", .{ .x = .right, .y = .top }, 0x6697CC);
 }
 
 /// The label under a point that can be clicked.

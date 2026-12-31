@@ -2,6 +2,7 @@ const TabBar = @This();
 
 const std = @import("std");
 const configpkg = @import("../../config.zig");
+const input = @import("../../input.zig");
 const App = @import("App.zig");
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
@@ -381,12 +382,50 @@ fn drawTab(self: *TabBar, hdc: c.HDC, palette: Palette, layout: Layout, i: usize
     }
 }
 
+/// The trigger that goes to a tab. The default ones only apply when the tab
+/// exists, and the set leaves such triggers out of its own lookup.
+fn gotoTrigger(set: *const input.Binding.Set, tab: usize) ?input.Binding.Trigger {
+    const action: input.Binding.Action = .{ .goto_tab = tab };
+    if (set.getTrigger(action)) |trigger| return trigger;
+    var found: ?input.Binding.Trigger = null;
+    var it = set.bindings.iterator();
+    while (it.next()) |entry| {
+        const leaf = switch (entry.value_ptr.*) {
+            .leaf => |v| v,
+            else => continue,
+        };
+        if (!leaf.action.equal(action)) continue;
+        // "Alt+1" is easier to read than the name of the physical key.
+        if (entry.key_ptr.key == .unicode) return entry.key_ptr.*;
+        found = entry.key_ptr.*;
+    }
+    return found;
+}
+
+test "tab shortcut" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var set: input.Binding.Set = .{};
+    defer set.deinit(alloc);
+    try testing.expectEqual(null, gotoTrigger(&set, 1));
+
+    try set.putFlags(alloc, .{ .key = .{ .physical = .digit_1 }, .mods = .{ .alt = true } }, .{ .goto_tab = 1 }, .{ .performable = true });
+    try testing.expect(gotoTrigger(&set, 1).?.key == .physical);
+    try set.putFlags(alloc, .{ .key = .{ .unicode = '1' }, .mods = .{ .alt = true } }, .{ .goto_tab = 1 }, .{ .performable = true });
+    try testing.expect(gotoTrigger(&set, 1).?.key == .unicode);
+    try testing.expectEqual(null, gotoTrigger(&set, 2));
+
+    // One that always applies comes first.
+    try set.put(alloc, .{ .key = .{ .physical = .f7 } }, .{ .goto_tab = 1 });
+    try testing.expect(gotoTrigger(&set, 1).?.key.physical == .f7);
+}
+
 /// Draw the shortcut that goes to a tab at the right, and make the rest of the
 /// room smaller.
 fn drawShortcut(self: *TabBar, hdc: c.HDC, i: usize, rect: *c.RECT, color: c.COLORREF, dpi: c.UINT) void {
     if (i >= 9) return;
     const app = self.window().app;
-    const trigger = app.config.keybind.set.getTrigger(.{ .goto_tab = i + 1 }) orelse return;
+    const trigger = gotoTrigger(&app.config.keybind.set, i + 1) orelse return;
     var buf: [64]u8 = undefined;
     const alloc = app.core_app.alloc;
     const wide = std.unicode.utf8ToUtf16LeAlloc(alloc, Surface.triggerLabel(&buf, trigger)) catch return;

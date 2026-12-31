@@ -262,7 +262,7 @@ fn windowsFileTarget(
 fn windowsPlainPathTarget(
     text: []const u8,
     buf: *[windows_path_max:0]u16,
-) WindowsLinkError![:0]const u16 {
+) WindowsLinkError!?[:0]const u16 {
     try checkCharacters(text);
 
     var home_buf: [windows_path_max]u8 = undefined;

@@ -23,6 +23,7 @@ test {
     _ = @import("win32/Search.zig");
     _ = @import("win32/SplitHandle.zig");
     _ = @import("win32/Progress.zig");
+    _ = @import("win32/TabBar.zig");
     _ = @import("win32/TabMenu.zig");
     _ = @import("win32/Overlay.zig");
     _ = @import("win32/links.zig");
