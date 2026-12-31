@@ -10,6 +10,7 @@ const terminal = @import("../../terminal/main.zig");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 const statepkg = @import("state.zig");
+const droppkg = @import("drop.zig");
 const c = @import("c.zig");
 const clipboard = @import("clipboard.zig");
 const key = @import("key.zig");
@@ -65,6 +66,9 @@ scrollbar: Scrollbar = .{},
 bell_overlay: Overlay = .{},
 /// Text waiting for a file name from the user.
 export_text: ?[]const u8 = null,
+drop_target: droppkg.Target = .{},
+/// Text that was dropped and waits to be pasted.
+drop_text: ?[]const u8 = null,
 inspector: Inspector = .{},
 link_url: ?[]const u8 = null,
 key_sequence: std.ArrayList(u8) = .empty,
@@ -172,7 +176,7 @@ pub fn create(
             log.warn("error inheriting font size err={}", .{err});
         };
     };
-    c.DragAcceptFiles(hwnd, .TRUE);
+    self.drop_target.register(self, hwnd);
     log.debug("core surface initialized", .{});
 
     self.updateSize();
@@ -208,6 +212,7 @@ fn destroy(self: *Surface) void {
     self.readonly_overlay.deinit(alloc);
     self.bell_overlay.deinit(alloc);
     if (self.export_text) |v| alloc.free(v);
+    if (self.drop_text) |v| alloc.free(v);
     if (self.link_url) |v| alloc.free(v);
     self.key_sequence.deinit(alloc);
     for (self.key_tables.items) |v| alloc.free(v);
@@ -215,6 +220,7 @@ fn destroy(self: *Surface) void {
 
     if (self.hwnd) |hwnd| {
         self.hwnd = null;
+        self.drop_target.revoke(hwnd);
         _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
         _ = c.DestroyWindow(hwnd);
     }
@@ -896,26 +902,18 @@ fn textContent(contents: []const apprt.ClipboardContent) ?[:0]const u8 {
 /// Paste the paths of dropped files, through the same checks as a paste.
 fn dropFiles(self: *Surface, drop: c.HDROP) !void {
     const alloc = self.app.core_app.alloc;
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(alloc);
+    const text = try droppkg.fileText(alloc, drop) orelse return;
+    defer alloc.free(text);
+    self.pasteDropped(text);
+}
 
-    for (0..c.DragQueryFileW(drop, 0xFFFFFFFF, null, 0)) |i| {
-        const len = c.DragQueryFileW(drop, @intCast(i), null, 0);
-        const wide = try alloc.alloc(u16, len + 1);
-        defer alloc.free(wide);
-        const n = c.DragQueryFileW(drop, @intCast(i), wide.ptr, len + 1);
-        const path = try clipboard.pasteTextFromUtf16(alloc, wide[0..n]);
-        defer alloc.free(path);
-        if (text.items.len > 0) try text.append(alloc, ' ');
-        try clipboard.appendQuotedPath(alloc, &text, path);
-    }
-    if (text.items.len == 0) return;
-
-    const contents = [_]terminal.clipboard.Content{.{ .mime = "text/plain", .data = text.items }};
+/// Dropped text is untrusted, so it gets the same protection as a paste.
+fn pasteDropped(self: *Surface, text: []const u8) void {
+    const contents = [_]terminal.clipboard.Content{.{ .mime = "text/plain", .data = text }};
     self.completeClipboard(.{ .paste = .standard }, .{
         .contents = &contents,
         .available = &.{"text/plain"},
-    }, text.items);
+    }, text);
 }
 
 fn completeClipboard(
@@ -1288,6 +1286,14 @@ pub fn wndProc(
 
         c.WM_CHAR => {
             if (!self.key_down_pending and !self.ime_state.dedup.skip(@truncate(wparam), c.GetMessageTime())) self.charMessage(@truncate(wparam));
+            return 0;
+        },
+
+        droppkg.WM_GHOSTTY_DROP => {
+            const text = self.drop_text orelse return 0;
+            self.drop_text = null;
+            defer self.app.core_app.alloc.free(text);
+            if (self.initialized) self.pasteDropped(text);
             return 0;
         },
 

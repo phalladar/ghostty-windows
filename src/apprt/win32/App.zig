@@ -16,6 +16,7 @@ const Scrollbar = @import("Scrollbar.zig");
 const Inspector = @import("Inspector.zig");
 const TabOverview = @import("TabOverview.zig");
 const statepkg = @import("state.zig");
+const droppkg = @import("drop.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
@@ -61,6 +62,7 @@ toggled_opacity: ?f64 = null,
 color_scheme: apprt.ColorScheme = .light,
 chrome: Window.Chrome = .{},
 com_initialized: bool = false,
+ole_initialized: bool = false,
 taskbar: taskbarpkg.State = .{},
 ipc: ipcpkg.Server = .{},
 hotkeys: hotkeyspkg.State = .{},
@@ -100,6 +102,9 @@ pub fn init(
         c.COINIT_APARTMENTTHREADED | c.COINIT_DISABLE_OLE1DDE,
     ) >= 0;
     errdefer if (self.com_initialized) c.CoUninitialize();
+    // Needed for drag and drop.
+    self.ole_initialized = droppkg.OleInitialize(null) >= 0;
+    errdefer if (self.ole_initialized) droppkg.OleUninitialize();
     _ = c.SetCurrentProcessExplicitAppUserModelID(L("com.mitchellh.ghostty"));
 
     _ = c.BufferedPaintInit();
@@ -285,6 +290,7 @@ pub fn terminate(self: *App) void {
     unregisterClasses(self.instance);
     self.config.deinit();
     _ = c.BufferedPaintUnInit();
+    if (self.ole_initialized) droppkg.OleUninitialize();
     if (self.com_initialized) c.CoUninitialize();
 }
 

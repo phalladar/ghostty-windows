@@ -24,7 +24,7 @@ const balloon_timeout_ms: c.UINT = 10 * std.time.ms_per_s;
 const progress_timer_id: c.UINT_PTR = 0x4750;
 const progress_timeout_ms: c.UINT = 15 * std.time.ms_per_s;
 
-const GUID = extern struct {
+pub const GUID = extern struct {
     data1: u32,
     data2: u16,
     data3: u16,
