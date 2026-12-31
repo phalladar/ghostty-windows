@@ -2293,7 +2293,14 @@ keybind: Keybinds = .{},
 ///
 /// The default value is `default`.
 ///
-/// This is currently only supported on macOS. This has no effect on Linux.
+/// On Windows, `default` saves the state when Windows ends the session, for
+/// example to restart for an update, and closing the last window counts as
+/// exiting Ghostty. The state is saved in
+/// `%LOCALAPPDATA%\ghostty\windows.json` and is restored once. It is neither
+/// saved nor restored if Ghostty is started with `-e`, `command`,
+/// `initial-command` or `working-directory` on the command line.
+///
+/// This is only supported on macOS and Windows. This has no effect on Linux.
 @"window-save-state": WindowSaveState = .default,
 
 /// Resize the window in discrete increments of the focused surface's cell size.

@@ -3,6 +3,7 @@
 const std = @import("std");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
+const statepkg = @import("state.zig");
 const c = @import("c.zig");
 const Position = @import("../../config.zig").Config.QuickTerminalPosition;
 
@@ -85,7 +86,7 @@ pub fn show(app: *App) void {
     place(app, window, monitor);
 
     if (window.tabs.items.len == 0) {
-        _ = window.addTab(null, .window) catch |err| {
+        if (!statepkg.restoreQuick(app, window)) _ = window.addTab(null, .window) catch |err| {
             log.warn("error creating quick terminal surface err={}", .{err});
             window.destroy();
             return;

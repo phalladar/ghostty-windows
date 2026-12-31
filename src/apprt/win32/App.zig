@@ -15,6 +15,7 @@ const Search = @import("Search.zig");
 const Scrollbar = @import("Scrollbar.zig");
 const Inspector = @import("Inspector.zig");
 const TabOverview = @import("TabOverview.zig");
+const statepkg = @import("state.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
@@ -65,6 +66,7 @@ ipc: ipcpkg.Server = .{},
 hotkeys: hotkeyspkg.State = .{},
 quick: quickpkg.State = .{},
 undo: undopkg.State = .{},
+state: statepkg.State = .{},
 
 pub fn init(
     self: *App,
@@ -134,7 +136,7 @@ pub fn init(
 
     try core_app.updateConfig(self, &self.config);
 
-    if (self.config.@"initial-window") _ = try Window.createInitial(self);
+    if (!statepkg.restore(self) and self.config.@"initial-window") _ = try Window.createInitial(self);
     if (!self.config._diagnostics.empty()) self.postToSelf(WM_GHOSTTY_CONFIG_ERRORS);
 }
 
@@ -368,6 +370,8 @@ pub fn quit(self: *App) void {
     self.quitting = true;
     log.debug("quitting", .{});
     self.disarmQuitTimer();
+    statepkg.save(self, .exit);
+    statepkg.deinit(self);
     undopkg.deinit(self);
     self.destroyAllWindows();
     if (self.quick.window) |window| window.destroy();

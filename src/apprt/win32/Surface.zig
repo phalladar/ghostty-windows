@@ -9,6 +9,7 @@ const renderer = @import("../../renderer.zig");
 const terminal = @import("../../terminal/main.zig");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
+const statepkg = @import("state.zig");
 const c = @import("c.zig");
 const clipboard = @import("clipboard.zig");
 const key = @import("key.zig");
@@ -35,6 +36,8 @@ content_scale: apprt.ContentScale = .{ .x = 1, .y = 1 },
 cursor_pos: apprt.CursorPos = .{ .x = -1, .y = -1 },
 title: ?[:0]const u8 = null,
 title_override: ?[:0]const u8 = null,
+/// Whether this was opened for a certain command. It isn't saved then.
+custom_command: bool = false,
 key_utf8: [32]u8 = undefined,
 sys_char_passthrough: bool = false,
 dead_key_pending: bool = false,
@@ -85,6 +88,7 @@ pub fn create(
     rect: c.RECT,
     context: apprt.surface.NewSurfaceContext,
     parent_surface: ?*CoreSurface,
+    saved: ?*const statepkg.SavedSurface,
 ) !*Surface {
     const app = window.app;
     const alloc = app.core_app.alloc;
@@ -137,7 +141,14 @@ pub fn create(
             if (try p.pwd(config._arena.?.allocator())) |pwd| config.@"working-directory" = .{ .path = pwd };
         }
     }
+    if (saved) |v| {
+        config.@"working-directory" = app.config.@"working-directory";
+        if (v.pwd) |pwd| if (directoryExists(pwd)) {
+            config.@"working-directory" = .{ .path = try config._arena.?.allocator().dupe(u8, pwd) };
+        };
+    }
     try app.ipc.applyOverrides(&config);
+    if (app.ipc.overrides) |v| self.custom_command = v.command != null;
     if (window.quick) {
         // Cloned, because the map is still shared with the app's config.
         const arena = config._arena.?.allocator();
@@ -211,6 +222,13 @@ fn destroy(self: *Surface) void {
     if (self.title) |v| alloc.free(v);
     if (self.title_override) |v| alloc.free(v);
     alloc.destroy(self);
+}
+
+fn directoryExists(path: []const u8) bool {
+    const io = global.io();
+    const dir = std.Io.Dir.cwd().openDir(io, path, .{}) catch return false;
+    dir.close(io);
+    return true;
 }
 
 pub fn core(self: *Surface) *CoreSurface {

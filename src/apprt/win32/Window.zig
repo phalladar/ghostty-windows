@@ -9,6 +9,7 @@ const Surface = @import("Surface.zig");
 const TabBar = @import("TabBar.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const TabOverview = @import("TabOverview.zig");
+const statepkg = @import("state.zig");
 const SplitView = @import("SplitView.zig");
 const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
@@ -25,6 +26,7 @@ const ws_caption: c.DWORD = 0x00C00000;
 const default_columns = 80;
 const default_rows = 24;
 const cascade_step = 32;
+const WM_ENDSESSION: c.UINT = 0x0016;
 const WM_GHOSTTY_QUICK_BLUR = c.WM_APP + 0x61;
 
 app: *App,
@@ -294,7 +296,7 @@ pub fn addTab(
         .end => count,
     };
     const prev = self.activeSurface();
-    const surface = try Surface.create(self, self.contentRect(count + 1), context, parent);
+    const surface = try Surface.create(self, self.contentRect(count + 1), context, parent, null);
     errdefer surface.unref();
     const tree = try SplitView.Tree.init(alloc, surface);
     self.tabs.insertAssumeCapacity(index, .{
@@ -629,13 +631,125 @@ pub fn restore(app: *App, tabs: []const Tab, active: usize, saved: Shell) !*Wind
     return self;
 }
 
+/// Open a window from the last time Ghostty ran.
+pub fn restoreSaved(app: *App, saved: *const statepkg.SavedWindow) !*Window {
+    const self = try createHost(app, .normal);
+    const hwnd = self.hwnd.?;
+    const on: c.BOOL = .TRUE;
+    _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_CLOAK, &on, @sizeOf(c.BOOL));
+    self.applyChrome(app.chrome);
+    // Windows moves it to a monitor if it would be out of sight.
+    const placement: c.WINDOWPLACEMENT = .{
+        .showCmd = if (saved.maximized) c.SW_MAXIMIZE else c.SW_SHOWNORMAL,
+        .rcNormalPosition = .{
+            .left = saved.left,
+            .top = saved.top,
+            .right = saved.right,
+            .bottom = saved.bottom,
+        },
+    };
+    _ = c.SetWindowPlacement(hwnd, &placement);
+
+    for (saved.tabs) |*tab| self.addSavedTab(tab) catch |err| {
+        log.warn("error restoring tab err={}", .{err});
+    };
+    if (self.tabs.items.len == 0) _ = try self.addTab(null, .window);
+    self.showSavedTabs(saved.active);
+    if (saved.fullscreen) self.toggleFullscreen();
+    _ = c.UpdateWindow(hwnd);
+    self.presentActive(reveal_timeout_ms);
+    const off: c.BOOL = .FALSE;
+    _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_CLOAK, &off, @sizeOf(c.BOOL));
+    return self;
+}
+
+/// Add a tab from the last time Ghostty ran, with new shells. Call
+/// `showSavedTabs` afterwards.
+pub fn addSavedTab(self: *Window, saved: *const statepkg.SavedTab) !void {
+    if (!statepkg.valid(saved.nodes)) return error.InvalidState;
+    const alloc = self.app.core_app.alloc;
+    try self.tabs.ensureUnusedCapacity(alloc, 1);
+    const rect = self.contentRect(self.tabs.items.len + 1);
+
+    var arena: std.heap.ArenaAllocator = .init(alloc);
+    errdefer arena.deinit();
+    const nodes = try arena.allocator().alloc(SplitView.Tree.Node, saved.nodes.len);
+    var done: usize = 0;
+    errdefer for (nodes[0..done]) |node| switch (node) {
+        .leaf => |surface| surface.unref(),
+        .split => {},
+    };
+    var focused: ?*Surface = null;
+    for (saved.nodes, nodes, 0..) |*from, *to, i| {
+        if (from.split) |split| {
+            to.* = .{ .split = .{
+                .layout = if (split.vertical) .vertical else .horizontal,
+                .ratio = @floatCast(split.ratio),
+                .left = @fromBackingInt(@intCast(split.left)),
+                .right = @fromBackingInt(@intCast(split.right)),
+            } };
+        } else {
+            const surface = try Surface.create(self, rect, .tab, null, &from.surface.?);
+            // The tree takes over our reference.
+            to.* = .{ .leaf = surface };
+            if (focused == null or i == saved.focused) focused = surface;
+        }
+        done = i + 1;
+    }
+
+    const title: ?[:0]const u8 = if (saved.title) |v| try alloc.dupeSentinel(u8, v, 0) else null;
+    self.tabs.appendAssumeCapacity(.{
+        .id = undopkg.nextId(self.app),
+        .tree = .{
+            .arena = arena,
+            .nodes = nodes,
+            .zoomed = if (saved.zoomed) |v| if (v < nodes.len) @fromBackingInt(@intCast(v)) else null else null,
+        },
+        .focused = focused.?,
+        .title_override = title,
+    });
+
+    // The shells replace these titles if they set their own.
+    for (saved.nodes, nodes) |from, node| {
+        const surface = switch (node) {
+            .leaf => |v| v,
+            .split => continue,
+        };
+        self.setSavedTitles(surface, from.surface.?) catch |err| {
+            log.warn("error restoring title err={}", .{err});
+        };
+    }
+}
+
+fn setSavedTitles(self: *Window, surface: *Surface, saved: statepkg.SavedSurface) !void {
+    const alloc = self.app.core_app.alloc;
+    if (saved.title) |v| {
+        const title = try alloc.dupeSentinel(u8, v, 0);
+        defer alloc.free(title);
+        try surface.setTitle(title);
+    }
+    if (saved.title_override) |v| {
+        const title = try alloc.dupeSentinel(u8, v, 0);
+        defer alloc.free(title);
+        try surface.setTitleOverride(title);
+    }
+}
+
+pub fn showSavedTabs(self: *Window, active: usize) void {
+    self.active = @min(active, self.tabs.items.len -| 1);
+    self.layout();
+    if (self.shouldFocus(null)) self.focusActive();
+    self.tab_bar.invalidate();
+    self.refreshTitle();
+}
+
 pub fn bringForward(self: *Window) void {
     const hwnd = self.hwnd orelse return;
     if (c.IsIconic(hwnd).toBool()) _ = c.ShowWindow(hwnd, c.SW_RESTORE);
     _ = c.SetForegroundWindow(hwnd);
 }
 
-fn shell(self: *const Window) Shell {
+pub fn shell(self: *const Window) Shell {
     var placement: c.WINDOWPLACEMENT = .{};
     if (self.fullscreen_saved) |saved| {
         placement = saved.placement;
@@ -908,7 +1022,7 @@ pub fn newSplit(self: *Window, surface: *Surface, direction: apprt.action.SplitD
     );
     const focus = index == self.active and self.shouldFocus(surface);
 
-    const new = try Surface.create(self, rect, .split, surface.core());
+    const new = try Surface.create(self, rect, .split, surface.core(), null);
     errdefer new.unref();
     var single = try SplitView.Tree.init(alloc, new);
     defer single.deinit();
@@ -1549,6 +1663,8 @@ fn pointFromLparam(lparam: c.LPARAM) c.POINT {
 fn handleClose(self: *Window) void {
     if (self.quick) return quickpkg.hide(self.app, true);
     if (self.needsConfirm() and !dialogs.confirmClose(self.hwnd, .window)) return;
+    // Closing the last window usually quits, and by then its tabs are gone.
+    if (self.app.windows.items.len == 1) statepkg.save(self.app, .exit);
     self.closeNow();
 }
 
@@ -1699,6 +1815,11 @@ pub fn wndProc(
 
         c.WM_SHOWWINDOW => {
             self.setTabVisible(wparam != 0);
+        },
+
+        WM_ENDSESSION => {
+            if (wparam != 0) statepkg.save(self.app, .session_end);
+            return 0;
         },
 
         c.WM_CLOSE => {
