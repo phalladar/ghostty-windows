@@ -541,8 +541,8 @@ fn park(self: *Window, tree: *const SplitView.Tree, keep: ?*const SplitView.Tree
     while (it.next()) |entry| {
         const surface = entry.view;
         if (keep) |k| if (k.locate(surface) != null) continue;
-        // It moved to another window.
-        if (surface.window != self) continue;
+        // It moved to another window or tab.
+        if (surface.window != self or self.tabIndex(surface) != null) continue;
         surface.window = parking;
         const h = surface.hwnd orelse continue;
         _ = c.ShowWindow(h, c.SW_HIDE);
