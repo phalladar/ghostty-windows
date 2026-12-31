@@ -282,10 +282,13 @@ fn score(option: Option, query: []const u8) u8 {
 
 /// True if the text contains the query, or the first letters of its words do
 /// in order.
-fn matchesText(text: []const u8, query: []const u8) bool {
-    if (std.ascii.indexOfIgnoreCase(text, query) != null) return true;
+fn matchesText(value: []const u8, query: []const u8) bool {
+    var start: usize = 0;
+    while (start + query.len <= value.len) : (start += 1) {
+        if (std.ascii.eqlIgnoreCase(value[start..][0..query.len], query)) return true;
+    }
     var i: usize = 0;
-    var words = std.mem.tokenizeAny(u8, text, " \t");
+    var words = std.mem.tokenizeAny(u8, value, " \t");
     while (words.next()) |word| {
         if (std.ascii.toLower(word[0]) == std.ascii.toLower(query[i])) {
             i += 1;
