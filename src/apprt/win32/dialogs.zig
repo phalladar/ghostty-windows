@@ -366,7 +366,7 @@ const Template = struct {
 
 pub fn requestPromptTitle(surface: *Surface, kind: apprt.action.PromptTitle) bool {
     const hwnd = surface.hwnd orelse return false;
-    return c.PostMessageW(hwnd, WM_GHOSTTY_PROMPT_TITLE, @intCast(@intFromEnum(kind)), 0).toBool();
+    return c.PostMessageW(hwnd, WM_GHOSTTY_PROMPT_TITLE, @intCast(@backingInt(kind)), 0).toBool();
 }
 
 pub fn promptTitle(surface: *Surface, kind: apprt.action.PromptTitle) void {

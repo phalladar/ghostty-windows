@@ -106,8 +106,8 @@ pub const Descriptor = struct {
         // cleaned up somewhere else.
 
         var copy = self.*;
-        copy.family = if (self.family) |src| try alloc.dupeZ(u8, src) else null;
-        copy.style = if (self.style) |src| try alloc.dupeZ(u8, src) else null;
+        copy.family = if (self.family) |src| try alloc.dupeSentinel(u8, src, 0) else null;
+        copy.style = if (self.style) |src| try alloc.dupeSentinel(u8, src, 0) else null;
         copy.variations = try alloc.dupe(Variation, self.variations);
         return copy;
     }
@@ -136,12 +136,12 @@ pub const Descriptor = struct {
         ));
         if (self.bold) assert(pat.add(
             .weight,
-            .{ .integer = @intFromEnum(fontconfig.Weight.bold) },
+            .{ .integer = @backingInt(fontconfig.Weight.bold) },
             false,
         ));
         if (self.italic) assert(pat.add(
             .slant,
-            .{ .integer = @intFromEnum(fontconfig.Slant.italic) },
+            .{ .integer = @backingInt(fontconfig.Slant.italic) },
             false,
         ));
 
@@ -150,7 +150,7 @@ pub const Descriptor = struct {
         // exclude non-monospace but helps prefer it.
         assert(pat.add(
             .spacing,
-            .{ .integer = @intFromEnum(fontconfig.Spacing.mono) },
+            .{ .integer = @backingInt(fontconfig.Spacing.mono) },
             false,
         ));
 
@@ -331,7 +331,11 @@ pub const Fontconfig = struct {
                 .fc = .{
                     .pattern = font_pattern,
                     .charset = (try font_pattern.get(.charset, 0)).char_set,
-                    .langset = (try font_pattern.get(.lang, 0)).lang_set,
+                    // NOTE: In vast majority of situations this contains a
+                    // `*const LangSet`, but Fontconfig falls back to a simple string
+                    // ("en") if the pattern fails to match any language. Bad bad bad
+                    // bad API design. But we must handle it gracefully here.
+                    .langset = try font_pattern.get(.lang, 0),
                     .variations = self.variations,
                 },
             };
@@ -885,7 +889,7 @@ pub const CoreText = struct {
             const fuzzy_type = @TypeOf(self.fuzzy_style);
             self.fuzzy_style = @intCast(style_str.len);
             for (desired_styles) |s| {
-                if (std.ascii.indexOfIgnoreCase(style_str, s) != null) {
+                if (std.ascii.findIgnoreCase(style_str, s) != null) {
                     self.fuzzy_style -|= @intCast(s.len);
                 }
             }
@@ -1092,7 +1096,7 @@ pub const Windows = struct {
             var fuzzy: fuzzy_type = std.math.cast(fuzzy_type, entry.style.len) orelse
                 std.math.maxInt(fuzzy_type);
             for (desired_styles) |s| {
-                if (std.ascii.indexOfIgnoreCase(entry.style, s) != null) {
+                if (std.ascii.findIgnoreCase(entry.style, s) != null) {
                     fuzzy -|= std.math.cast(fuzzy_type, s.len) orelse
                         std.math.maxInt(fuzzy_type);
                 }
@@ -1171,7 +1175,7 @@ pub const Windows = struct {
     const Coverage = struct {
         const pages = 0x40000 >> 8;
 
-        set: std.StaticBitSet(pages) = .initEmpty(),
+        set: std.bit_set.Static(pages) = .empty,
         high: bool = false,
 
         fn mayHave(self: *const Coverage, cp: u32) bool {
@@ -1399,7 +1403,7 @@ pub const Windows = struct {
             }
 
             const name = if (named_instance or full_name == null)
-                try std.fmt.allocPrint(alloc, "{s} {s}", .{ family, style })
+                try alloc.print("{s} {s}", .{ family, style })
             else
                 full_name.?;
 
@@ -1453,8 +1457,7 @@ pub const Windows = struct {
             var it = dir.iterate();
             while (it.next(io) catch null) |entry| {
                 if (entry.kind != .file) continue;
-                const path = try std.fmt.allocPrintSentinel(
-                    alloc,
+                const path = try alloc.printSentinel(
                     "{s}\\{s}",
                     .{ dir_path, entry.name },
                     0,
@@ -1508,9 +1511,9 @@ pub const Windows = struct {
                 const absolute = (file.len >= 2 and file[1] == ':') or
                     std.mem.startsWith(u8, file, "\\\\");
                 const path = if (absolute)
-                    try alloc.dupeZ(u8, file)
+                    try alloc.dupeSentinel(u8, file, 0)
                 else if (system_dir) |dir|
-                    try std.fmt.allocPrintSentinel(alloc, "{s}\\{s}", .{ dir, file }, 0)
+                    try alloc.printSentinel("{s}\\{s}", .{ dir, file }, 0)
                 else
                     continue;
                 try self.add(alloc, path);
@@ -1538,7 +1541,7 @@ pub const Windows = struct {
         if (std.ascii.startsWithIgnoreCase(name, "ko")) return .ko;
         if (std.ascii.startsWithIgnoreCase(name, "zh")) {
             for ([_][]const u8{ "-TW", "-HK", "-MO", "-Hant" }) |suffix| {
-                if (std.ascii.indexOfIgnoreCase(name, suffix) != null) return .zh_hant;
+                if (std.ascii.findIgnoreCase(name, suffix) != null) return .zh_hant;
             }
             return .zh_hans;
         }

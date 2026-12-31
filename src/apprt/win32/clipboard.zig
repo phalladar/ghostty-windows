@@ -149,7 +149,7 @@ test "utf16 to paste text" {
 }
 
 test "clipboard round trip" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     if (@import("../../os/windows.zig").exp.kernel32.GetEnvironmentVariableW(
         std.unicode.utf8ToUtf16LeStringLiteral("GHOSTTY_TEST_CLIPBOARD"),
         null,

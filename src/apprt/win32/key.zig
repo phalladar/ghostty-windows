@@ -258,7 +258,7 @@ fn utf16ToUtf8(src: []const u16, dst: []u8) usize {
 }
 
 test "scancode to key" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
     try testing.expectEqual(input.Key.key_a, keyFromNative(0x1E));
     try testing.expectEqual(input.Key.arrow_left, keyFromNative(0xE04B));
@@ -271,7 +271,7 @@ test "scancode to key" {
 }
 
 test "translate with explicit key state" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     const hkl = c.GetKeyboardLayout(0);
@@ -395,7 +395,7 @@ fn testKeystate(vks: []const c.UINT) [256]u8 {
 }
 
 test "scancode table covers numpad, intl, and right-side modifiers" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
     try testing.expectEqual(input.Key.numpad_4, keyFromNative(0x4B));
     try testing.expectEqual(input.Key.numpad_divide, keyFromNative(0xE035));
@@ -409,7 +409,7 @@ test "scancode table covers numpad, intl, and right-side modifiers" {
 }
 
 test "us layout: ctrl+alt is not altgr, bindings see unshifted codepoint" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
     const alloc = testing.allocator;
 
@@ -456,7 +456,7 @@ test "us layout: ctrl+alt is not altgr, bindings see unshifted codepoint" {
 }
 
 test "us-international dead keys" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     const layout = TestLayout.open("00020409") orelse return error.SkipZigTest;
@@ -490,7 +490,7 @@ test "us-international dead keys" {
 }
 
 test "german layout: altgr and dead keys" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     const layout = TestLayout.open("00000407") orelse return error.SkipZigTest;
@@ -548,7 +548,7 @@ test "german layout: altgr and dead keys" {
 }
 
 test "french layout: altgr digits and shifted digits" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     const layout = TestLayout.open("0000040C") orelse return error.SkipZigTest;

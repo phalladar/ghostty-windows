@@ -122,7 +122,7 @@ pub const Dedup = struct {
 
 pub const State = struct {
     composing: bool = false,
-    eaten: std.StaticBitSet(256) = .initEmpty(),
+    eaten: std.bit_set.Static(256) = .empty,
     dedup: Dedup = .{},
 
     pub fn onKey(self: *State, hwnd: c.HWND, msg: c.UINT, vk: c.UINT) bool {
@@ -300,7 +300,7 @@ const TestSink = struct {
     }
 
     fn push(self: *TestSink, comptime fmt: []const u8, args: anytype) void {
-        const s = std.fmt.allocPrint(self.alloc, fmt, args) catch return;
+        const s = self.alloc.print(fmt, args) catch return;
         self.events.append(self.alloc, s) catch self.alloc.free(s);
     }
 
@@ -358,7 +358,7 @@ const TestImc = struct {
 };
 
 test "IMM messages on a real window" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
     const alloc = testing.allocator;
     const L = std.unicode.utf8ToUtf16LeStringLiteral;
