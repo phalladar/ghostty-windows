@@ -2293,9 +2293,10 @@ keybind: Keybinds = .{},
 ///
 /// The default value is `default`.
 ///
-/// On Windows, `default` saves the state when Windows ends the session, for
-/// example to restart for an update, and closing the last window counts as
-/// exiting Ghostty. The state is saved in
+/// On Windows, `default` restores the state after Windows ended the session,
+/// for example to restart for an update, or after Ghostty was forcibly
+/// terminated. Closing the last window counts as exiting Ghostty. While
+/// Ghostty runs the state is saved every few seconds, in
 /// `%LOCALAPPDATA%\ghostty\windows.json` and is restored once. It is neither
 /// saved nor restored if Ghostty is started with `-e`, `command`,
 /// `initial-command` or `working-directory` on the command line.

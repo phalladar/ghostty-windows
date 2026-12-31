@@ -381,6 +381,9 @@ fn messageWndProc(
         c.WM_TIMER => if (wparam == undopkg.timer_id) {
             undopkg.expire(self);
             return 0;
+        } else if (wparam == statepkg.timer_id) {
+            statepkg.tick(self);
+            return 0;
         } else if (wparam == quickpkg.timer_id) {
             quickpkg.tick(self);
             return 0;

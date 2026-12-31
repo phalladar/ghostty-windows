@@ -1,9 +1,10 @@
 //! Saving and restoring windows for `window-save-state`: their placement,
 //! tabs, splits, titles and working directories, and the quick terminal.
 //!
-//! With `default` the windows are only saved when Windows ends the session,
-//! for example to install updates. The file is used once: opening Ghostty
-//! while it already runs doesn't restore the same windows again.
+//! With `default` the windows are only restored when Windows ended the
+//! session, for example to install updates, or when Ghostty crashed. The file
+//! is used once: opening Ghostty while it already runs doesn't restore the
+//! same windows again.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -12,6 +13,7 @@ const cli = @import("../../cli.zig");
 const compat_file = @import("../../lib/compat/file.zig");
 const global = @import("../../global.zig");
 const internal_os = @import("../../os/main.zig");
+const winos = @import("../../os/windows.zig");
 const App = @import("App.zig");
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
@@ -22,6 +24,17 @@ const log = std.log.scoped(.win32);
 
 const version = 1;
 const max_file_size = 16 * 1024 * 1024;
+
+pub const timer_id: c.UINT_PTR = 0x6704;
+/// How often the windows are saved in case Ghostty crashes.
+const interval_ms = 10_000;
+
+const MOVEFILE_REPLACE_EXISTING: c.DWORD = 1;
+extern "kernel32" fn MoveFileExW(
+    from: c.LPCWSTR,
+    to: c.LPCWSTR,
+    flags: c.DWORD,
+) callconv(.winapi) c.BOOL;
 
 const RESTART_NO_CRASH: c.DWORD = 1;
 const RESTART_NO_HANG: c.DWORD = 2;
@@ -37,6 +50,8 @@ pub const State = struct {
     enabled: bool = true,
     /// The quick terminal from the file, until it is first shown.
     quick: ?Quick = null,
+    /// Hash of what we last wrote in case of a crash, if the file has it.
+    written: ?u64 = null,
 
     const Quick = struct { arena: ArenaAllocator, tab: SavedTab };
 };
@@ -47,6 +62,40 @@ const Saved = struct {
     /// Index of the window that was used last.
     active: usize = 0,
     quick: ?SavedTab = null,
+    /// The process that has these windows open. Not set once it closed them.
+    owner: ?Process = null,
+};
+
+const Process = struct {
+    id: u32,
+    /// Ids are used again, so the time of its start tells it apart.
+    started: u64,
+
+    fn current() ?Process {
+        const started = startTime(winos.exp.kernel32.GetCurrentProcess()) orelse return null;
+        return .{ .id = winos.GetCurrentProcessId(), .started = started };
+    }
+
+    fn running(self: Process) bool {
+        const handle = winos.exp.kernel32.OpenProcess(
+            winos.PROCESS_QUERY_LIMITED_INFORMATION,
+            .FALSE,
+            self.id,
+        ) orelse return false;
+        defer _ = winos.exp.kernel32.CloseHandle(handle);
+        return startTime(handle) == self.started;
+    }
+
+    /// Null for a process that has ended.
+    fn startTime(handle: winos.HANDLE) ?u64 {
+        var created: winos.FILETIME = undefined;
+        var exited: winos.FILETIME = undefined;
+        var kernel: winos.FILETIME = undefined;
+        var user: winos.FILETIME = undefined;
+        if (!winos.exp.kernel32.GetProcessTimes(handle, &created, &exited, &kernel, &user).toBool()) return null;
+        if (exited.dwLowDateTime != 0 or exited.dwHighDateTime != 0) return null;
+        return @as(u64, created.dwHighDateTime) << 32 | created.dwLowDateTime;
+    }
 };
 
 pub const SavedWindow = struct {
@@ -88,24 +137,42 @@ const SavedSplit = struct {
     right: usize,
 };
 
-pub const Reason = enum { exit, session_end };
+pub const Reason = enum { exit, session_end, crash };
 
 /// Save the windows if the configuration asks for it.
 pub fn save(app: *App, reason: Reason) void {
     if (!app.state.enabled) return;
     switch (app.config.@"window-save-state") {
-        .never => return,
-        .default => if (reason == .exit) return,
+        .never => return forget(app),
+        .default => if (reason == .exit) return forget(app),
         .always => {},
     }
     var arena: ArenaAllocator = .init(app.core_app.alloc);
     defer arena.deinit();
-    write(arena.allocator(), app) catch |err| {
+    write(arena.allocator(), app, reason) catch |err| {
         log.warn("error saving window state err={}", .{err});
     };
 }
 
-fn write(arena: Allocator, app: *App) !void {
+/// Called by the timer.
+pub fn tick(app: *App) void {
+    if (!app.quitting) save(app, .crash);
+}
+
+/// Delete what we wrote in case of a crash.
+fn forget(app: *App) void {
+    if (app.state.written == null) return;
+    app.state.written = null;
+    var arena: ArenaAllocator = .init(app.core_app.alloc);
+    defer arena.deinit();
+    const path = filePath(arena.allocator(), app) catch return;
+    std.Io.Dir.cwd().deleteFile(global.io(), path) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => log.warn("error deleting window state err={}", .{err}),
+    };
+}
+
+fn write(arena: Allocator, app: *App, reason: Reason) !void {
     var windows: std.ArrayList(SavedWindow) = .empty;
     var active: usize = 0;
     const last = app.activeWindow();
@@ -122,19 +189,39 @@ fn write(arena: Allocator, app: *App) !void {
         break :quick try saveTab(arena, &window.tabs.items[0]);
     };
     // Keep what was saved when the last window closed.
-    if (windows.items.len == 0 and quick == null) return;
+    if (windows.items.len == 0 and (quick == null or reason == .crash)) return;
 
-    const saved: Saved = .{ .windows = windows.items, .active = active, .quick = quick };
+    const saved: Saved = .{
+        .windows = windows.items,
+        .active = active,
+        .quick = quick,
+        .owner = if (reason == .crash) Process.current() orelse return else null,
+    };
     const text = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(saved, .{})});
+    const hash = std.hash.Wyhash.hash(0, text);
+    if (reason == .crash and app.state.written == hash) return;
     const path = try filePath(arena, app);
     const io = global.io();
     if (std.fs.path.dirname(path)) |dir| try std.Io.Dir.cwd().createDirPath(io, dir);
-    const file = try std.Io.Dir.createFileAbsolute(io, path, .{});
-    defer file.close(io);
-    var buf: [4096]u8 = undefined;
-    var writer = file.writer(io, &buf);
-    try writer.interface.writeAll(text);
-    try writer.end();
+    // Replace the file at once, so that a crash can't leave half of it.
+    const temp = try std.fmt.allocPrint(arena, "{s}.{d}.tmp", .{ path, winos.GetCurrentProcessId() });
+    {
+        const file = try std.Io.Dir.createFileAbsolute(io, temp, .{});
+        defer file.close(io);
+        var buf: [4096]u8 = undefined;
+        var writer = file.writer(io, &buf);
+        try writer.interface.writeAll(text);
+        try writer.end();
+    }
+    if (!MoveFileExW(
+        try std.unicode.utf8ToUtf16LeAllocZ(arena, temp),
+        try std.unicode.utf8ToUtf16LeAllocZ(arena, path),
+        MOVEFILE_REPLACE_EXISTING,
+    ).toBool()) {
+        std.Io.Dir.cwd().deleteFile(io, temp) catch {};
+        return error.ReplaceFailed;
+    }
+    app.state.written = if (reason == .crash) hash else null;
     log.debug("saved window state windows={}", .{windows.items.len});
 }
 
@@ -201,6 +288,7 @@ pub fn restore(app: *App) bool {
     const args = scanArgs(alloc);
     app.state.enabled = !args.specific;
     if (!app.state.enabled) return false;
+    if (app.msg_hwnd) |hwnd| _ = c.SetTimer(hwnd, timer_id, interval_ms, null);
 
     const setting = app.config.@"window-save-state";
     if (setting != .never and !args.any) {
@@ -234,7 +322,8 @@ pub fn restore(app: *App) bool {
     return last != null;
 }
 
-/// Read the file and delete it.
+/// Read the file and delete it, unless its windows are still open in another
+/// process. That one keeps saving them then, and we don't.
 fn read(arena: Allocator, app: *App) !?Saved {
     const path = try filePath(arena, app);
     const io = global.io();
@@ -246,10 +335,17 @@ fn read(arena: Allocator, app: *App) !?Saved {
         defer file.close(io);
         break :text try compat_file.readToEndAlloc(file, arena, max_file_size);
     };
-    try std.Io.Dir.cwd().deleteFile(io, path);
-    const saved = try std.json.parseFromSliceLeaky(Saved, arena, text, .{
+    const saved = std.json.parseFromSliceLeaky(Saved, arena, text, .{
         .ignore_unknown_fields = true,
-    });
+    }) catch |err| {
+        try std.Io.Dir.cwd().deleteFile(io, path);
+        return err;
+    };
+    if (saved.owner) |owner| if (owner.running()) {
+        if (app.msg_hwnd) |hwnd| _ = c.KillTimer(hwnd, timer_id);
+        return null;
+    };
+    try std.Io.Dir.cwd().deleteFile(io, path);
     return if (saved.version == version) saved else null;
 }
 
@@ -362,6 +458,13 @@ test "saved split tree is checked" {
         leaf,
         leaf,
     }));
+}
+
+test "saved windows know their process" {
+    const testing = std.testing;
+    const current = Process.current().?;
+    try testing.expect(current.running());
+    try testing.expect(!(Process{ .id = current.id, .started = current.started - 1 }).running());
 }
 
 test "saved windows can be read back" {

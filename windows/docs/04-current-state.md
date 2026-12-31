@@ -41,7 +41,7 @@ config, logs, crash reports, known issues), the "Windows" sections of
 | Global keybinds (`RegisterHotKey`)                                                                                                         | done; holding the key does not repeat                             | `hotkeys.zig`                 |
 | Quick terminal (`toggle_quick_terminal`, `+toggle-quick-terminal`), position, size, screen, autohide                                       | done; slides without fading, and not when another monitor is on that side; one per desktop session, resize by its edge | `quick.zig`                   |
 | Undo and redo of new and closed windows, tabs and splits, `undo-timeout` (`ctrl+shift+z`, `ctrl+shift+y`) | done; closing the last window quits, so that can't be undone | `undo.zig` |
-| `window-save-state`: windows, tabs, splits, titles, directories, quick terminal | done; a killed or crashed Ghostty isn't restored | `state.zig` |
+| `window-save-state`: windows, tabs, splits, titles, directories, quick terminal | done, also after a crash, as they were up to 10 seconds before | `state.zig` |
 | Dropped files paste their paths, dropped text is pasted (OLE drop target) | done | `drop.zig` |
 | `window-inherit-font-size`, `window-step-resize`, `bell-audio-path`, `bell-audio-volume`                                                   | done                                                              | `Surface.zig`, `Window.zig`   |
 | IME: preedit, commit through the key path, candidate window at the cursor                                                                  | code done, in-process tests only; live JA/ZH/KO check pending     | `ime.zig`, P2-04              |
