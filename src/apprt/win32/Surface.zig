@@ -8,6 +8,7 @@ const input = @import("../../input.zig");
 const renderer = @import("../../renderer.zig");
 const terminal = @import("../../terminal/main.zig");
 const App = @import("App.zig");
+const TabBar = @import("TabBar.zig");
 const Window = @import("Window.zig");
 const statepkg = @import("state.zig");
 const taskbarpkg = @import("taskbar.zig");
@@ -18,6 +19,7 @@ const key = @import("key.zig");
 const dialogs = @import("dialogs.zig");
 const ime = @import("ime.zig");
 const Overlay = @import("Overlay.zig");
+const Progress = @import("Progress.zig");
 const Search = @import("Search.zig");
 const Scrollbar = @import("Scrollbar.zig");
 const Inspector = @import("Inspector.zig");
@@ -68,6 +70,11 @@ bell_overlay: Overlay = .{},
 highlight_overlay: Overlay = .{},
 health_overlay: Overlay = .{},
 healthy: bool = true,
+progress: Progress = .{},
+exit_overlay: Overlay = .{},
+exit_info: ?apprt.surface.Message.ChildExited = null,
+/// Height of the bar about the exit, which hides while the mouse is there.
+exit_height: i32 = 0,
 /// Text waiting for a file name from the user.
 export_text: ?[]const u8 = null,
 drop_target: droppkg.Target = .{},
@@ -218,6 +225,8 @@ fn destroy(self: *Surface) void {
     self.bell_overlay.deinit(alloc);
     self.highlight_overlay.deinit(alloc);
     self.health_overlay.deinit(alloc);
+    self.progress.deinit(alloc);
+    self.exit_overlay.deinit(alloc);
     if (self.export_text) |v| alloc.free(v);
     if (self.drop_text) |v| alloc.free(v);
     if (self.link_url) |v| alloc.free(v);
@@ -472,6 +481,49 @@ pub fn setHealthy(self: *Surface, healthy: bool) void {
     );
 }
 
+/// Show that the program ended. Returns false if the terminal has to say it.
+pub fn showChildExited(self: *Surface, info: apprt.surface.Message.ChildExited) bool {
+    // Without a running time it failed to start.
+    if (self.hwnd == null or info.runtime_ms == 0) return false;
+    self.exit_info = info;
+    self.updateExitBar();
+    return true;
+}
+
+fn updateExitBar(self: *Surface) void {
+    const info = self.exit_info orelse return;
+    const hwnd = self.hwnd orelse return;
+    const config = &self.app.config;
+    const abnormal = info.runtime_ms <= config.@"abnormal-command-exit-runtime";
+
+    var buf: [128]u8 = undefined;
+    const text: []const u8 = if (!abnormal)
+        "Process exited. Press any key to close the terminal."
+    else if (info.runtime_ms > 1000)
+        std.fmt.bufPrint(&buf, "Process exited after {d:.1} sec. Press any key to close the terminal.", .{
+            @as(f64, @floatFromInt(info.runtime_ms)) / 1000,
+        }) catch return
+    else
+        std.fmt.bufPrint(&buf, "Process exited after {d} ms. Press any key to close the terminal.", .{
+            info.runtime_ms,
+        }) catch return;
+
+    self.exit_overlay.background = if (abnormal or info.exit_code != 0)
+        TabBar.Palette.mixColor(config.background, .{ .r = 0xFF, .g = 0x3B, .b = 0x30 }, 0.5)
+    else
+        Window.Chrome.colorRef(config.background);
+    self.exit_overlay.foreground = Window.Chrome.colorRef(config.foreground);
+    self.exit_height = self.exit_overlay.bottomBar(self.app.core_app.alloc, hwnd, self.app.instance, text);
+}
+
+fn hoverExitBar(self: *Surface, y: ?i32) void {
+    if (self.exit_info == null) return;
+    const height: i32 = @intCast(self.size.height);
+    const over = if (y) |v| v >= height - self.exit_height and v < height else false;
+    if (over) return self.exit_overlay.hide();
+    if (!self.exit_overlay.visible()) self.updateExitBar();
+}
+
 fn showLabel(self: *Surface, overlay: *Overlay, text: []const u8, anchor: Overlay.Anchor) void {
     const hwnd = self.hwnd orelse return;
     const config = &self.app.config;
@@ -487,6 +539,8 @@ fn layoutOverlays(self: *Surface) void {
     if (self.bell_overlay.visible() and self.bell_overlay.alpha > 0 and
         (self.bell_overlay.fade == null or self.bell_overlay.fade.?.to > 0)) self.setBellBorder(true);
     if (!self.healthy) self.setHealthy(false);
+    self.progress.layout();
+    self.updateExitBar();
     self.showLinkPreview();
     self.showKeyState();
     self.setReadonly(self.readonly);
@@ -801,6 +855,7 @@ fn mouseMove(self: *Surface, wparam: c.WPARAM, lparam: c.LPARAM) void {
         self.app.config.@"focus-follows-mouse") self.window.focusFollowsMouse(self);
     if (!self.initialized) return;
     if (self.mouse_buttons == 0) self.scrollbar.hover(self, x);
+    self.hoverExitBar(y);
     self.core_surface.cursorPosCallback(pos, mouseMods(wparam)) catch |err| {
         log.warn("error in cursor pos callback err={}", .{err});
     };
@@ -1303,6 +1358,7 @@ pub fn wndProc(
 
         c.WM_MOUSELEAVE => {
             self.mouseLeave();
+            self.hoverExitBar(null);
             return 0;
         },
 

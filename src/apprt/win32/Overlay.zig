@@ -27,6 +27,7 @@ foreground: c.COLORREF = 0xFFFFFF,
 alpha: u8 = 255,
 /// The text is a message in the middle that can have several lines.
 wrap: bool = false,
+centered: bool = false,
 fade: ?Fade = null,
 
 const fade_timer: c.UINT_PTR = 1;
@@ -165,6 +166,41 @@ pub fn notice(self: *Overlay, alloc: Allocator, parent: c.HWND, instance: ?c.HIN
     self.cover(parent, instance);
 }
 
+/// Show the background color in a part of the parent.
+pub fn place(self: *Overlay, parent: c.HWND, instance: ?c.HINSTANCE, rect: c.RECT) void {
+    const hwnd = self.ensure(parent, instance) orelse return;
+    _ = c.SetWindowPos(
+        hwnd,
+        null,
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        c.SWP_NOZORDER | c.SWP_NOACTIVATE | c.SWP_SHOWWINDOW,
+    );
+}
+
+/// Show a text in a bar at the bottom. Returns its height.
+pub fn bottomBar(self: *Overlay, alloc: Allocator, parent: c.HWND, instance: ?c.HINSTANCE, text: []const u8) i32 {
+    const hwnd = self.ensure(parent, instance) orelse return 0;
+    const wide = clipboard.utf16FromUtf8(alloc, text) catch return 0;
+    if (self.text) |v| alloc.free(v);
+    self.text = wide;
+    self.centered = true;
+    var area: c.RECT = .{};
+    _ = c.GetClientRect(parent, &area);
+    const h = @min(measure(hwnd, wide, c.GetDpiForWindow(parent)).y, area.bottom);
+    self.place(parent, instance, .{
+        .left = 0,
+        .top = area.bottom - h,
+        .right = area.right,
+        .bottom = area.bottom,
+    });
+    _ = c.InvalidateRect(hwnd, null, .FALSE);
+    _ = c.UpdateWindow(hwnd);
+    return h;
+}
+
 /// Cover only the edges of the parent, `width` pixels wide.
 pub fn frame(self: *Overlay, parent: c.HWND, instance: ?c.HINSTANCE, width: i32) void {
     const hwnd = self.ensure(parent, instance) orelse return;
@@ -298,7 +334,8 @@ fn paint(self: *Overlay, hwnd: c.HWND) void {
         text.ptr,
         @intCast(text.len),
         &rect,
-        c.DT_SINGLELINE | c.DT_VCENTER | c.DT_NOPREFIX | c.DT_END_ELLIPSIS,
+        c.DT_SINGLELINE | c.DT_VCENTER | c.DT_NOPREFIX | c.DT_END_ELLIPSIS |
+            (if (self.centered) c.DT_CENTER else 0),
     );
 }
 

@@ -894,6 +894,12 @@ pub fn performAction(
         .progress_report => {
             const surface = targetSurface(target) orelse return false;
             taskbarpkg.setProgress(self, surface.window, value);
+            surface.progress.set(surface, value);
+        },
+
+        .show_child_exited => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.showChildExited(value);
         },
 
         .desktop_notification => {
