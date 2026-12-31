@@ -178,6 +178,9 @@ pub fn place(self: *Overlay, parent: c.HWND, instance: ?c.HINSTANCE, rect: c.REC
         rect.bottom - rect.top,
         c.SWP_NOZORDER | c.SWP_NOACTIVATE | c.SWP_SHOWWINDOW,
     );
+    // A window that grows isn't painted by itself.
+    _ = c.InvalidateRect(hwnd, null, .FALSE);
+    _ = c.UpdateWindow(hwnd);
 }
 
 /// Show a text in a bar at the bottom. Returns its height.
