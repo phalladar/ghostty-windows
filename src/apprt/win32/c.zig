@@ -562,3 +562,21 @@ pub extern "uxtheme" fn BufferedPaintUnInit() callconv(.winapi) HRESULT;
 pub extern "uxtheme" fn BeginBufferedPaint(target: HDC, rect: *const RECT, format: c_int, params: ?*const anyopaque, hdc: *?HDC) callconv(.winapi) ?HPAINTBUFFER;
 pub extern "uxtheme" fn BufferedPaintSetAlpha(buffer: HPAINTBUFFER, rect: ?*const RECT, alpha: u8) callconv(.winapi) HRESULT;
 pub extern "uxtheme" fn EndBufferedPaint(buffer: HPAINTBUFFER, update: BOOL) callconv(.winapi) HRESULT;
+
+// Undocumented, but used by many programs since Windows 10.
+pub const ACCENT_DISABLED: DWORD = 0;
+pub const ACCENT_ENABLE_BLURBEHIND: DWORD = 3;
+pub const WCA_ACCENT_POLICY: DWORD = 19;
+pub const ACCENT_POLICY = extern struct {
+    AccentState: DWORD,
+    AccentFlags: DWORD = 0,
+    GradientColor: DWORD = 0,
+    AnimationId: DWORD = 0,
+};
+pub const WINDOWCOMPOSITIONATTRIBDATA = extern struct {
+    Attrib: DWORD,
+    pvData: *anyopaque,
+    cbData: usize,
+};
+pub const SetWindowCompositionAttribute = *const fn (HWND, *const WINDOWCOMPOSITIONATTRIBDATA) callconv(.winapi) BOOL;
+pub extern "kernel32" fn GetProcAddress(module: HINSTANCE, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;

@@ -33,6 +33,9 @@ pub const Options = struct {
     width: usize,
     /// Desired height
     height: usize,
+    /// Convert linear shader output to sRGB on write. Must be off when the
+    /// shaders write encoded colors, or they would be encoded twice.
+    srgb: bool,
 };
 
 /// The framebuffer we render to.
@@ -64,7 +67,7 @@ pub fn init(opts: Options) !Self {
         try bound_tex.parameter(.wrap_t, .clamp_to_edge);
         try bound_tex.image2D(
             0,
-            .srgba,
+            if (opts.srgb) .srgba else .rgba,
             @intCast(opts.width),
             @intCast(opts.height),
             .rgba,

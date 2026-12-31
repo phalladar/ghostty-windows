@@ -42,6 +42,8 @@ palette: CommandPalette = .{},
 /// Size from window-width/window-height, in unscaled client pixels.
 initial_size: ?apprt.action.InitialSize = null,
 bell_ringing: bool = false,
+/// Whether the desktop behind the window is blurred.
+blurred: bool = false,
 fullscreen_saved: ?FullscreenSaved = null,
 
 const Tab = struct {
@@ -131,7 +133,7 @@ fn createHost(app: *App) !*Window {
     };
     errdefer _ = c.DestroyWindow(hwnd);
 
-    backdrop.apply(hwnd, &app.config);
+    self.blurred = backdrop.apply(hwnd, &app.config, false);
 
     // CreateWindowEx always adds the caption, so remove it afterwards.
     if (app.config.@"window-decoration" == .none) self.toggleDecorations();
@@ -750,7 +752,11 @@ pub fn applyChrome(self: *Window, chrome: Chrome) void {
     const hwnd = self.hwnd orelse return;
     const dark: c.BOOL = if (chrome.dark) .TRUE else .FALSE;
     _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, @sizeOf(c.BOOL));
-    const caption = chrome.caption orelse c.DWMWA_COLOR_DEFAULT;
+    // Blur makes the default title bar black, so use the terminal's color.
+    const caption = chrome.caption orelse if (self.blurred)
+        Chrome.colorRef(self.app.config.background)
+    else
+        c.DWMWA_COLOR_DEFAULT;
     _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_CAPTION_COLOR, &caption, @sizeOf(c.COLORREF));
     const text = chrome.text orelse c.DWMWA_COLOR_DEFAULT;
     _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_TEXT_COLOR, &text, @sizeOf(c.COLORREF));
@@ -794,7 +800,9 @@ pub fn toggleMaximize(self: *Window) void {
 /// Apply a changed background opacity.
 pub fn updateBackdrop(self: *Window) void {
     const hwnd = self.hwnd orelse return;
-    backdrop.apply(hwnd, &self.app.config);
+    const was_blurred = self.blurred;
+    self.blurred = backdrop.apply(hwnd, &self.app.config, was_blurred);
+    if (self.blurred != was_blurred) self.applyChrome(self.app.chrome);
     _ = c.InvalidateRect(hwnd, null, .FALSE);
     self.tab_bar.invalidate();
 }
