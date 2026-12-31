@@ -9,6 +9,7 @@ const Surface = @import("Surface.zig");
 const TabBar = @import("TabBar.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const SplitView = @import("SplitView.zig");
+const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
 const dialogs = @import("dialogs.zig");
 
@@ -129,6 +130,8 @@ fn createHost(app: *App) !*Window {
         return error.CreateWindowFailed;
     };
     errdefer _ = c.DestroyWindow(hwnd);
+
+    backdrop.apply(hwnd, &app.config);
 
     // CreateWindowEx always adds the caption, so remove it afterwards.
     if (app.config.@"window-decoration" == .none) self.toggleDecorations();
@@ -788,6 +791,14 @@ pub fn toggleMaximize(self: *Window) void {
     _ = c.ShowWindow(hwnd, if (c.IsZoomed(hwnd).toBool()) c.SW_RESTORE else c.SW_MAXIMIZE);
 }
 
+/// Apply a changed background opacity.
+pub fn updateBackdrop(self: *Window) void {
+    const hwnd = self.hwnd orelse return;
+    backdrop.apply(hwnd, &self.app.config);
+    _ = c.InvalidateRect(hwnd, null, .FALSE);
+    self.tab_bar.invalidate();
+}
+
 pub fn toggleDecorations(self: *Window) void {
     const hwnd = self.hwnd orelse return;
     if (self.fullscreen_saved) |*saved| {
@@ -1178,7 +1189,16 @@ fn paint(self: *Window, hdc: c.HDC, dirty: c.RECT) void {
         Chrome.colorRef(color)
     else
         TabBar.Palette.init(config).separator;
-    self.split_view.paint(hdc, dirty, c.GetDpiForWindow(hwnd), Chrome.colorRef(config.background), line);
+    const dpi = c.GetDpiForWindow(hwnd);
+    const alpha = backdrop.opacity(config);
+    if (alpha < 255) {
+        if (backdrop.Buffer.begin(hdc, dirty)) |buffer| {
+            defer buffer.end();
+            self.split_view.paint(buffer.hdc, dirty, dpi, backdrop.premultiplied(config), line, .{ buffer, alpha });
+            return;
+        }
+    }
+    self.split_view.paint(hdc, dirty, dpi, Chrome.colorRef(config.background), line, null);
 }
 
 fn pointFromLparam(lparam: c.LPARAM) c.POINT {

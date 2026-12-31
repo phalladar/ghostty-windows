@@ -245,7 +245,6 @@ fn supported(action: input.Binding.Action) bool {
         .redo,
         .show_gtk_inspector,
         .show_on_screen_keyboard,
-        .toggle_background_opacity,
         .toggle_secure_input,
         .toggle_tab_overview,
         .undo,

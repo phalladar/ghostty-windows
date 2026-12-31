@@ -542,3 +542,23 @@ pub const VK_UP: UINT = 0x26;
 pub const VK_DOWN: UINT = 0x28;
 pub const DT_RIGHT: UINT = 0x00000002;
 pub extern "gdi32" fn SetBkColor(hdc: HDC, color: COLORREF) callconv(.winapi) COLORREF;
+
+pub const HRGN = *opaque {};
+pub const DWM_BB_ENABLE: DWORD = 0x1;
+pub const DWM_BB_BLURREGION: DWORD = 0x2;
+pub const DWM_BLURBEHIND = extern struct {
+    dwFlags: DWORD,
+    fEnable: BOOL = .FALSE,
+    hRgnBlur: ?HRGN = null,
+    fTransitionOnMaximized: BOOL = .FALSE,
+};
+pub extern "dwmapi" fn DwmEnableBlurBehindWindow(hwnd: HWND, bb: *const DWM_BLURBEHIND) callconv(.winapi) HRESULT;
+pub extern "gdi32" fn CreateRectRgn(x1: c_int, y1: c_int, x2: c_int, y2: c_int) callconv(.winapi) ?HRGN;
+
+pub const HPAINTBUFFER = *opaque {};
+pub const BPBF_TOPDOWNDIB: c_int = 2;
+pub extern "uxtheme" fn BufferedPaintInit() callconv(.winapi) HRESULT;
+pub extern "uxtheme" fn BufferedPaintUnInit() callconv(.winapi) HRESULT;
+pub extern "uxtheme" fn BeginBufferedPaint(target: HDC, rect: *const RECT, format: c_int, params: ?*const anyopaque, hdc: *?HDC) callconv(.winapi) ?HPAINTBUFFER;
+pub extern "uxtheme" fn BufferedPaintSetAlpha(buffer: HPAINTBUFFER, rect: ?*const RECT, alpha: u8) callconv(.winapi) HRESULT;
+pub extern "uxtheme" fn EndBufferedPaint(buffer: HPAINTBUFFER, update: BOOL) callconv(.winapi) HRESULT;
