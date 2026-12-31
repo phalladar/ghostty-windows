@@ -65,6 +65,9 @@ readonly_overlay: Overlay = .{},
 search: Search = .{},
 scrollbar: Scrollbar = .{},
 bell_overlay: Overlay = .{},
+highlight_overlay: Overlay = .{},
+health_overlay: Overlay = .{},
+healthy: bool = true,
 /// Text waiting for a file name from the user.
 export_text: ?[]const u8 = null,
 drop_target: droppkg.Target = .{},
@@ -213,6 +216,8 @@ fn destroy(self: *Surface) void {
     self.key_overlay.deinit(alloc);
     self.readonly_overlay.deinit(alloc);
     self.bell_overlay.deinit(alloc);
+    self.highlight_overlay.deinit(alloc);
+    self.health_overlay.deinit(alloc);
     if (self.export_text) |v| alloc.free(v);
     if (self.drop_text) |v| alloc.free(v);
     if (self.link_url) |v| alloc.free(v);
@@ -425,11 +430,46 @@ pub fn setDimmed(self: *Surface, dimmed: bool) void {
 
 /// Show or hide the border of `bell-features = border`.
 pub fn setBellBorder(self: *Surface, on: bool) void {
-    if (!on) return self.bell_overlay.hide();
+    if (!on) {
+        if (self.bell_overlay.visible()) self.bell_overlay.fadeTo(0, bell_fade_ms, false);
+        return;
+    }
     const hwnd = self.hwnd orelse return;
     self.bell_overlay.background = 0x00CCFF;
-    self.bell_overlay.setAlpha(128);
+    if (!self.bell_overlay.visible()) self.bell_overlay.setAlpha(0);
+    defer self.bell_overlay.fadeTo(128, bell_fade_ms, false);
     self.bell_overlay.frame(hwnd, self.app.instance, Overlay.scale(3, c.GetDpiForWindow(hwnd)));
+}
+
+const bell_fade_ms = 300;
+const highlight_ms = 400;
+const COLOR_HIGHLIGHT: c_int = 13;
+extern "user32" fn GetSysColor(index: c_int) callconv(.winapi) c.COLORREF;
+
+/// Briefly show a border so that this terminal is easy to find.
+pub fn highlight(self: *Surface) void {
+    const hwnd = self.hwnd orelse return;
+    self.highlight_overlay.background = GetSysColor(COLOR_HIGHLIGHT);
+    if (!self.highlight_overlay.visible()) self.highlight_overlay.setAlpha(0);
+    self.highlight_overlay.frame(hwnd, self.app.instance, Overlay.scale(4, c.GetDpiForWindow(hwnd)));
+    self.highlight_overlay.fadeTo(204, highlight_ms, true);
+}
+
+/// Cover the terminal with a message while it can't be drawn.
+pub fn setHealthy(self: *Surface, healthy: bool) void {
+    self.healthy = healthy;
+    if (healthy) return self.health_overlay.hide();
+    const hwnd = self.hwnd orelse return;
+    const config = &self.app.config;
+    self.health_overlay.background = Window.Chrome.colorRef(config.background);
+    self.health_overlay.foreground = Window.Chrome.colorRef(config.foreground);
+    self.health_overlay.notice(
+        self.app.core_app.alloc,
+        hwnd,
+        self.app.instance,
+        "The renderer has failed. This is usually due to exhausting available GPU memory. " ++
+            "Please free up available resources.",
+    );
 }
 
 fn showLabel(self: *Surface, overlay: *Overlay, text: []const u8, anchor: Overlay.Anchor) void {
@@ -443,7 +483,10 @@ fn showLabel(self: *Surface, overlay: *Overlay, text: []const u8, anchor: Overla
 /// Move the overlays that depend on our size.
 fn layoutOverlays(self: *Surface) void {
     if (self.dimmed) self.setDimmed(true);
-    if (self.bell_overlay.visible()) self.setBellBorder(true);
+    // A border that fades out keeps doing so.
+    if (self.bell_overlay.visible() and self.bell_overlay.alpha > 0 and
+        (self.bell_overlay.fade == null or self.bell_overlay.fade.?.to > 0)) self.setBellBorder(true);
+    if (!self.healthy) self.setHealthy(false);
     self.showLinkPreview();
     self.showKeyState();
     self.setReadonly(self.readonly);

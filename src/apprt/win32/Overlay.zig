@@ -16,6 +16,7 @@ const padding_x = 8;
 const padding_y = 5;
 
 const RGN_DIFF: c_int = 4;
+const DT_WORDBREAK: c.UINT = 0x10;
 extern "gdi32" fn CombineRgn(dst: c.HRGN, a: c.HRGN, b: ?c.HRGN, mode: c_int) callconv(.winapi) c_int;
 extern "user32" fn SetWindowRgn(hwnd: c.HWND, region: ?c.HRGN, redraw: c.BOOL) callconv(.winapi) c_int;
 
@@ -24,6 +25,28 @@ text: ?[:0]u16 = null,
 background: c.COLORREF = 0,
 foreground: c.COLORREF = 0xFFFFFF,
 alpha: u8 = 255,
+/// The text is a message in the middle that can have several lines.
+wrap: bool = false,
+fade: ?Fade = null,
+
+const fade_timer: c.UINT_PTR = 1;
+
+const Fade = struct {
+    from: u8,
+    to: u8,
+    start: u64,
+    duration: u64,
+    /// Fade out by itself afterwards.
+    back: bool,
+
+    fn alphaAt(self: Fade, elapsed: u64) u8 {
+        if (elapsed >= self.duration) return self.to;
+        const t = @as(f32, @floatFromInt(elapsed)) / @as(f32, @floatFromInt(self.duration));
+        const from: f32 = @floatFromInt(self.from);
+        const to: f32 = @floatFromInt(self.to);
+        return @intFromFloat(@round(from + (to - from) * t * t * (3 - 2 * t)));
+    }
+};
 
 pub const Anchor = struct {
     x: enum { left, center, right } = .center,
@@ -76,7 +99,40 @@ pub fn visible(self: *const Overlay) bool {
     return bits & c.WS_VISIBLE != 0;
 }
 
+/// Fade to an opacity. Fading to 0 hides the overlay at the end.
+pub fn fadeTo(self: *Overlay, alpha: u8, duration: u64, back: bool) void {
+    const hwnd = self.hwnd orelse return;
+    if (self.fade) |fade| if (fade.to == alpha and fade.back == back) return;
+    self.fade = .{
+        .from = self.alpha,
+        .to = alpha,
+        .start = c.GetTickCount64(),
+        .duration = duration,
+        .back = back,
+    };
+    if (c.SetTimer(hwnd, fade_timer, 15, null) != 0) return;
+    self.fade = null;
+    if (alpha == 0 or back) self.hide() else self.setAlpha(alpha);
+}
+
+fn fadeStep(self: *Overlay) void {
+    const fade = self.fade orelse return;
+    const elapsed = c.GetTickCount64() - fade.start;
+    self.setAlpha(fade.alphaAt(elapsed));
+    if (elapsed < fade.duration) return;
+    self.stopFade();
+    if (fade.back) return self.fadeTo(0, fade.duration, false);
+    if (fade.to == 0) self.hide();
+}
+
+fn stopFade(self: *Overlay) void {
+    if (self.fade == null) return;
+    self.fade = null;
+    if (self.hwnd) |hwnd| _ = c.KillTimer(hwnd, fade_timer);
+}
+
 pub fn hide(self: *Overlay) void {
+    self.stopFade();
     if (self.visible()) _ = c.ShowWindow(self.hwnd.?, c.SW_HIDE);
 }
 
@@ -98,6 +154,15 @@ pub fn cover(self: *Overlay, parent: c.HWND, instance: ?c.HINSTANCE) void {
     _ = c.InvalidateRect(hwnd, null, .FALSE);
     // The first paint is lost if it waits in the queue.
     _ = c.UpdateWindow(hwnd);
+}
+
+/// Cover the whole parent with a message.
+pub fn notice(self: *Overlay, alloc: Allocator, parent: c.HWND, instance: ?c.HINSTANCE, text: []const u8) void {
+    const wide = clipboard.utf16FromUtf8(alloc, text) catch return;
+    if (self.text) |v| alloc.free(v);
+    self.text = wide;
+    self.wrap = true;
+    self.cover(parent, instance);
 }
 
 /// Cover only the edges of the parent, `width` pixels wide.
@@ -220,6 +285,14 @@ fn paint(self: *Overlay, hwnd: c.HWND) void {
     _ = c.SetTextColor(hdc, self.foreground);
     rect.left += scale(padding_x, dpi);
     rect.right -= scale(padding_x, dpi);
+    if (self.wrap) {
+        const flags = c.DT_NOPREFIX | c.DT_CENTER | DT_WORDBREAK;
+        var needed = rect;
+        _ = c.DrawTextW(hdc, text.ptr, @intCast(text.len), &needed, flags | c.DT_CALCRECT);
+        rect.top += @max(0, @divTrunc(rect.bottom - (needed.bottom - needed.top), 2));
+        _ = c.DrawTextW(hdc, text.ptr, @intCast(text.len), &rect, flags);
+        return;
+    }
     _ = c.DrawTextW(
         hdc,
         text.ptr,
@@ -244,6 +317,11 @@ pub fn wndProc(
         // Let the surface below us handle the mouse.
         c.WM_NCHITTEST => return c.HTTRANSPARENT,
         c.WM_ERASEBKGND => return 1,
+        c.WM_TIMER => if (wparam == fade_timer) {
+            const ptr: usize = @bitCast(c.GetWindowLongPtrW(hwnd, c.GWLP_USERDATA));
+            if (ptr != 0) @as(*Overlay, @ptrFromInt(ptr)).fadeStep();
+            return 0;
+        },
         c.WM_PAINT => {
             const ptr: usize = @bitCast(c.GetWindowLongPtrW(hwnd, c.GWLP_USERDATA));
             if (ptr != 0) {
@@ -255,4 +333,13 @@ pub fn wndProc(
         else => {},
     }
     return c.DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+test "overlay fade" {
+    const testing = std.testing;
+    const fade: Fade = .{ .from = 0, .to = 128, .start = 0, .duration = 300, .back = false };
+    try testing.expectEqual(@as(u8, 0), fade.alphaAt(0));
+    try testing.expectEqual(@as(u8, 64), fade.alphaAt(150));
+    try testing.expectEqual(@as(u8, 128), fade.alphaAt(300));
+    try testing.expectEqual(@as(u8, 128), fade.alphaAt(1000));
 }

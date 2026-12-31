@@ -724,6 +724,11 @@ pub fn performAction(
             surface.window.setInitialSize(value.width, value.height);
         },
 
+        .renderer_health => {
+            const surface = targetSurface(target) orelse return false;
+            surface.setHealthy(value == .healthy);
+        },
+
         .present_terminal => {
             const surface = targetSurface(target) orelse return false;
             if (surface.window.parking) return false;
@@ -731,6 +736,7 @@ pub fn performAction(
                 quickpkg.show(self);
             } else if (surface.window.hwnd) |hwnd| presentWindow(hwnd);
             surface.present();
+            surface.highlight();
         },
 
         .reload_config => self.reloadConfig(target, value.soft) catch |err| {
@@ -906,7 +912,6 @@ pub fn performAction(
         .toggle_visibility => taskbarpkg.toggleVisibility(self),
 
         .color_change,
-        .renderer_health,
         .pwd,
         .selection_changed,
         .secure_input,

@@ -407,7 +407,10 @@ fn runPending(self: *CommandPalette) void {
     switch (target) {
         .surface => |surface| {
             for (app.core_app.surfaces.items) |v| {
-                if (v == surface) return surface.present();
+                if (v != surface) continue;
+                surface.present();
+                surface.highlight();
+                return;
             }
         },
         .action => |action| {
