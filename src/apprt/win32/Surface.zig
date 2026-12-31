@@ -17,7 +17,7 @@ const droppkg = @import("drop.zig");
 const c = @import("c.zig");
 const clipboard = @import("clipboard.zig");
 const key = @import("key.zig");
-const accessibility = @import("accessibility.zig");
+const accessibilitypkg = @import("accessibility.zig");
 const dialogs = @import("dialogs.zig");
 const ime = @import("ime.zig");
 const Overlay = @import("Overlay.zig");
@@ -76,7 +76,7 @@ activating: bool = false,
 /// The left button was used to focus us, so its release is skipped too.
 focus_click: bool = false,
 /// Only exists once a screen reader asked for it.
-accessibility: ?*accessibility.Provider = null,
+accessibility: ?*accessibilitypkg.Provider = null,
 readonly_overlay: Overlay = .{},
 search: Search = .{},
 scrollbar: Scrollbar = .{},
@@ -263,7 +263,7 @@ fn destroy(self: *Surface) void {
     if (self.hwnd) |hwnd| {
         self.hwnd = null;
         self.drop_target.revoke(hwnd);
-        accessibility.deinit(self, hwnd);
+        accessibilitypkg.deinit(self, hwnd);
         _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
         _ = c.DestroyWindow(hwnd);
     }
@@ -1484,10 +1484,10 @@ pub fn wndProc(
             return 0;
         },
 
-        c.WM_GETOBJECT => if (accessibility.getObject(self, hwnd, wparam, lparam)) |result| return result,
+        c.WM_GETOBJECT => if (accessibilitypkg.getObject(self, hwnd, wparam, lparam)) |result| return result,
 
-        accessibility.WM_GHOSTTY_SELECTION => {
-            accessibility.raiseSelectionChanged(self);
+        accessibilitypkg.WM_GHOSTTY_SELECTION => {
+            accessibilitypkg.raiseSelectionChanged(self);
             return 0;
         },
 

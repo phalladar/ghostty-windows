@@ -959,9 +959,7 @@ pub fn performAction(
 
         .toggle_visibility => taskbarpkg.toggleVisibility(self),
 
-        .color_change,
         .pwd,
-        .selection_changed,
         .secure_input,
         => log.debug("ignored action={t}", .{action}),
 
