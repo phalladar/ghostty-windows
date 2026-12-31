@@ -3801,6 +3801,9 @@ else
 ///
 /// Note that debug builds of Ghostty have a separate single-instance ID
 /// so you can test single instance without conflicting with release builds.
+///
+/// This also applies on Windows, except that Ghostty started as administrator
+/// always gets its own process.
 @"gtk-single-instance": GtkSingleInstance = .default,
 
 /// When enabled, the full GTK titlebar is displayed instead of your window

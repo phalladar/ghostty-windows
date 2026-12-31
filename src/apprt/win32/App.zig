@@ -90,6 +90,11 @@ pub fn init(
     };
     errdefer config.deinit();
 
+    if (ipcpkg.handOver(alloc, &config)) {
+        log.info("a running instance opens the window", .{});
+        std.process.exit(0);
+    }
+
     const instance = c.GetModuleHandleW(null);
     self.* = .{
         .core_app = core_app,

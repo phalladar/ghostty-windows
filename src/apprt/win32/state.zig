@@ -269,13 +269,13 @@ pub fn deinit(app: *App) void {
     app.state.quick = null;
 }
 
-const Args = struct {
+pub const Args = struct {
     any: bool = false,
     /// Whether they ask for a certain command or directory.
     specific: bool = false,
 };
 
-fn scanArgs(alloc: Allocator) Args {
+pub fn scanArgs(alloc: Allocator) Args {
     var result: Args = .{};
     var iter = cli.args.argsIterator(alloc, global.args()) catch return result;
     defer iter.deinit();

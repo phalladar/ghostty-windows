@@ -7,6 +7,7 @@ const global = @import("../../global.zig");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 const quickpkg = @import("quick.zig");
+const statepkg = @import("state.zig");
 const c = @import("c.zig");
 
 const log = std.log.scoped(.win32_ipc);
@@ -50,6 +51,7 @@ extern "user32" fn SendMessageTimeoutW(
 extern "user32" fn AllowSetForegroundWindow(pid: c.DWORD) callconv(.winapi) c.BOOL;
 extern "user32" fn GetWindowThreadProcessId(hwnd: c.HWND, pid: ?*c.DWORD) callconv(.winapi) c.DWORD;
 extern "kernel32" fn ProcessIdToSessionId(pid: c.DWORD, session: *c.DWORD) callconv(.winapi) c.BOOL;
+extern "shell32" fn IsUserAnAdmin() callconv(.winapi) c.BOOL;
 extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) c.DWORD;
 extern "kernel32" fn GetStdHandle(id: c.DWORD) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn SetHandleInformation(h: *anyopaque, mask: c.DWORD, flags: c.DWORD) callconv(.winapi) c.BOOL;
@@ -413,6 +415,15 @@ pub fn send(
         return launch(alloc, target, request.arguments);
     };
 
+    if (!try deliver(alloc, hwnd, request)) {
+        printError("The running Ghostty instance did not accept the request.\n");
+        return error.IPCFailed;
+    }
+    return true;
+}
+
+/// Returns whether the instance that owns the window accepted the request.
+fn deliver(alloc: Allocator, hwnd: c.HWND, request: Request) Allocator.Error!bool {
     const payload = try encode(alloc, request);
     defer alloc.free(payload);
 
@@ -435,11 +446,35 @@ pub fn send(
         send_timeout_ms,
         &result,
     );
-    if (ok == 0 or result != 1) {
-        printError("The running Ghostty instance did not accept the request.\n");
-        return error.IPCFailed;
-    }
-    return true;
+    return ok != 0 and result == 1;
+}
+
+/// Hand a start of Ghostty over to an instance that already runs, which opens
+/// a window for it. Returns false if this process should go on by itself.
+pub fn handOver(alloc: Allocator, config: *const configpkg.Config) bool {
+    if (!singleInstance(
+        config.@"gtk-single-instance",
+        global.environ().containsUnemptyConstant("TERM_PROGRAM"),
+        statepkg.scanArgs(alloc).any,
+    )) return false;
+    // The running instance may not be elevated, and then its window wouldn't
+    // be either.
+    if (IsUserAnAdmin().toBool()) return false;
+
+    var class_buf: [64:0]u16 = undefined;
+    const class = className(&class_buf) catch return false;
+    const text = std.unicode.utf8ToUtf16LeAllocZ(alloc, config.class orelse build_config.bundle_id) catch return false;
+    defer alloc.free(text);
+    const hwnd = FindWindowExW(c.HWND_MESSAGE, null, class.ptr, text.ptr) orelse return false;
+    return deliver(alloc, hwnd, .{ .kind = .new_window, .surface_id = 0, .arguments = null }) catch false;
+}
+
+fn singleInstance(setting: configpkg.Config.GtkSingleInstance, in_terminal: bool, has_args: bool) bool {
+    return switch (setting) {
+        .true => true,
+        .false => false,
+        .detect => !in_terminal and !has_args,
+    };
 }
 
 fn launch(
@@ -569,4 +604,13 @@ test "ipc overrides parse" {
     try testing.expectEqualStrings("C:\\", config.@"working-directory".?.path);
     try testing.expectEqualStrings("T", config.title.?);
     try testing.expectEqual(configpkg.Config.ShellIntegration.none, config.@"shell-integration");
+}
+
+test "ipc single instance" {
+    const testing = std.testing;
+    try testing.expect(singleInstance(.detect, false, false));
+    try testing.expect(!singleInstance(.detect, true, false));
+    try testing.expect(!singleInstance(.detect, false, true));
+    try testing.expect(singleInstance(.true, true, true));
+    try testing.expect(!singleInstance(.false, false, false));
 }
