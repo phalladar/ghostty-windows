@@ -19,6 +19,7 @@ pub const WM_GHOSTTY_LINK = c.WM_APP + 6;
 
 /// Longer targets are cut in the dialogs.
 const max_shown = 1000;
+const max_line = 40;
 
 const ASSOCF_IS_PROTOCOL: c.UINT = 0x1000;
 const ASSOCSTR_FRIENDLYAPPNAME: c_int = 4;
@@ -88,8 +89,10 @@ fn showLink(app: *App, link: Pending) !void {
 
     const target = try displayString(alloc, link.url);
     defer alloc.free(target);
-    const shown = cut(target);
-    const more: []const u8 = if (shown.len < target.len) "\u{2026}" else "";
+    const start = cut(target);
+    const more: []const u8 = if (start.len < target.len) "\u{2026}" else "";
+    const shown = try wrap(alloc, start);
+    defer alloc.free(shown);
 
     if (link.reason == error.UnsupportedScheme) {
         var name_buf: [256]u8 = undefined;
@@ -107,6 +110,7 @@ fn showLink(app: *App, link: Pending) !void {
             .content = wide,
             .yes = L("Open Link"),
             .default_yes = false,
+            .fit_content = true,
         })) return;
         try internal_os.openWindowsConfirmed(link.url);
         return;
@@ -122,6 +126,7 @@ fn showLink(app: *App, link: Pending) !void {
         .yes = L("Copy Link"),
         .no = L("OK"),
         .default_yes = false,
+        .fit_content = true,
     })) return;
     try clipboard.writeText(alloc, app.msg_hwnd, target);
 }
@@ -163,9 +168,12 @@ fn displayString(alloc: Allocator, url: []const u8) ![]u8 {
     errdefer out.deinit(alloc);
     var i: usize = 0;
     while (i < url.len) {
-        const len = std.unicode.utf8ByteSequenceLength(url[i]) catch 1;
+        const len: usize = std.unicode.utf8ByteSequenceLength(url[i]) catch 0;
         const end = @min(i + len, url.len);
-        const cp: ?u21 = std.unicode.utf8Decode(url[i..end]) catch null;
+        const cp: ?u21 = if (len == 0 or end - i < len)
+            null
+        else
+            std.unicode.utf8Decode(url[i..end]) catch null;
         if (cp) |v| if (!internal_os.unsafeLinkCodepoint(v)) {
             try out.appendSlice(alloc, url[i..end]);
             i = end;
@@ -175,6 +183,22 @@ fn displayString(alloc: Allocator, url: []const u8) ![]u8 {
         const text = std.fmt.bufPrint(&buf, "\\u{{{X}}}", .{cp orelse url[i]}) catch unreachable;
         try out.appendSlice(alloc, text);
         i = if (cp != null) end else i + 1;
+    }
+    return try out.toOwnedSlice(alloc);
+}
+
+/// Break a target into short lines. A dialog leaves out both ends of a long
+/// line, and with them the scheme.
+fn wrap(alloc: Allocator, text: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var count: usize = 0;
+    for (text) |b| {
+        if (b & 0xC0 != 0x80) {
+            if (count > 0 and count % max_line == 0) try out.append(alloc, '\n');
+            count += 1;
+        }
+        try out.append(alloc, b);
     }
     return try out.toOwnedSlice(alloc);
 }
@@ -207,4 +231,15 @@ test "link display string" {
     const shown = cut(&long);
     try testing.expect(shown.len <= max_shown);
     try testing.expect(std.unicode.utf8ValidateSlice(shown));
+
+    const wrapped = try wrap(alloc, shown);
+    defer alloc.free(wrapped);
+    try testing.expect(std.unicode.utf8ValidateSlice(wrapped));
+    var lines = std.mem.splitScalar(u8, wrapped, '\n');
+    var total: usize = 0;
+    while (lines.next()) |line| {
+        try testing.expect(try std.unicode.utf8CountCodepoints(line) <= max_line);
+        total += line.len;
+    }
+    try testing.expectEqual(shown.len, total);
 }

@@ -27,6 +27,7 @@ const GW_OWNER: c.UINT = 4;
 
 const TDF_ALLOW_DIALOG_CANCELLATION: c_int = 0x0008;
 const TDF_POSITION_RELATIVE_TO_WINDOW: c_int = 0x1000;
+const TDF_SIZE_TO_CONTENT: c_int = 0x01000000;
 const TDCBF_OK_BUTTON: c_int = 0x0001;
 const TD_WARNING_ICON: usize = 0xFFFF;
 const TD_INFORMATION_ICON: usize = 0xFFFD;
@@ -110,6 +111,8 @@ pub const Confirm = struct {
     yes: [:0]const u16,
     no: [:0]const u16 = L("Cancel"),
     default_yes: bool = true,
+    /// Make the dialog wide enough for the lines of the content.
+    fit_content: bool = false,
     icon: Icon = .warning,
 };
 
@@ -120,7 +123,8 @@ pub fn confirm(owner: ?c.HWND, opts: Confirm) bool {
     };
     const config: TaskDialogConfig = .{
         .hwndParent = owner,
-        .dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+        .dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW |
+            (if (opts.fit_content) TDF_SIZE_TO_CONTENT else @as(c_int, 0)),
         .pszWindowTitle = opts.title.ptr,
         .pszMainIcon = iconId(opts.icon),
         .pszMainInstruction = opts.main.ptr,
