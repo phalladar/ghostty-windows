@@ -374,6 +374,9 @@ fn presentWindow(self: *OpenGL, target: Target) !void {
     );
 
     if (self.context.capture_wanted.swap(false, .acq_rel)) {
+        // Drivers warn that this is slow, which is fine for a single frame.
+        gl.disable(gl.c.GL_DEBUG_OUTPUT) catch {};
+        defer gl.enable(gl.c.GL_DEBUG_OUTPUT) catch {};
         if (target.readPixelsAlloc(self.alloc)) |pixels| {
             self.context.storeCapture(self.alloc, .{
                 .width = @intCast(target.width),

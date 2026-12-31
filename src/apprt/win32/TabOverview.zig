@@ -114,6 +114,8 @@ shots: std.ArrayList(Shot) = .empty,
 /// Ids of the tabs that match the query, in the order of the tab bar.
 matches: std.ArrayList(u64) = .empty,
 selected: usize = 0,
+/// The active tab at the last layout, to select another once it is active.
+last_active: ?u64 = null,
 hover: ?Hit = null,
 /// What the mouse button went down on.
 pressed: ?Hit = null,
@@ -197,7 +199,8 @@ fn open(self: *TabOverview, window: *Window) !void {
     self.pressed = null;
     try edit.setText(alloc, field, "");
     try self.filter();
-    if (window.active < window.tabs.items.len) self.select(window.tabs.items[window.active].id);
+    self.last_active = null;
+    self.selectActive();
 
     // From here on the layout hides the terminals and places us.
     self.active = true;
@@ -251,6 +254,8 @@ pub fn sync(self: *TabOverview) void {
         );
     }
     self.filter() catch |err| log.warn("error updating tab overview err={}", .{err});
+    self.selectActive();
+    self.reveal();
     // From the timer, so that the layout is finished by then.
     for (window.tabs.items) |tab| if (!self.hasShot(tab.id)) {
         _ = c.SetTimer(hwnd, capture_timer, 10, null);
@@ -275,6 +280,15 @@ fn filter(self: *TabOverview) !void {
     self.hover = null;
     self.reveal();
     self.refresh();
+}
+
+fn selectActive(self: *TabOverview) void {
+    const window = self.window orelse return;
+    if (window.active >= window.tabs.items.len) return;
+    const id = window.tabs.items[window.active].id;
+    if (self.last_active == id) return;
+    self.last_active = id;
+    self.select(id);
 }
 
 fn select(self: *TabOverview, id: u64) void {
@@ -345,6 +359,11 @@ fn capture(self: *TabOverview, window: *Window, tab: *const Window.Tab) bool {
             _ = c.ScreenToClient(parent, &pos);
 
             blend(picture.pixels, .{ bg.r, bg.g, bg.b });
+            if (leaf.surface.dimmed) {
+                const config = &window.app.config;
+                const color = config.@"unfocused-split-fill" orelse bg;
+                dim(picture.pixels, .{ color.r, color.g, color.b }, @floatCast(config.@"unfocused-split-opacity"));
+            }
             const info: BITMAPINFO = .{
                 .biWidth = @intCast(picture.width),
                 .biHeight = @intCast(picture.height),
@@ -371,6 +390,15 @@ fn capture(self: *TabOverview, window: *Window, tab: *const Window.Tab) bool {
         return false;
     };
     return true;
+}
+
+/// Cover opaque pixels like the overlay of an unfocused split does.
+fn dim(pixels: []u8, color: [3]u8, opacity: f32) void {
+    const keep: u32 = @intFromFloat(@round(std.math.clamp(opacity, 0, 1) * 255));
+    for (pixels, 0..) |*v, i| {
+        if (i % 4 == 3) continue;
+        v.* = @intCast((v.* * keep + color[i % 4] * (255 - keep) + 127) / 255);
+    }
 }
 
 /// Put premultiplied pixels on an opaque background.
@@ -803,6 +831,14 @@ test "tab overview grid" {
     try testing.expectEqual(Hit{ .tab = 4 }, g.hit(r.right - 1, r.bottom - 1).?);
     try testing.expectEqual(Hit{ .close = 0 }, g.hit(g.closeButton(0).left, g.closeButton(0).top).?);
     try testing.expect(g.hit(1, 300) == null);
+}
+
+test "tab overview dims unfocused splits" {
+    var pixels = [_]u8{ 200, 100, 0, 255 };
+    dim(&pixels, .{ 0, 100, 200 }, 1);
+    try std.testing.expectEqualSlices(u8, &.{ 200, 100, 0, 255 }, &pixels);
+    dim(&pixels, .{ 0, 100, 200 }, 0);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 100, 200, 255 }, &pixels);
 }
 
 test "tab overview blends transparent pixels" {
