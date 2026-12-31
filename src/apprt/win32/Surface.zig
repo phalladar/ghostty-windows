@@ -349,6 +349,36 @@ pub fn refresh(self: *Surface) void {
     };
 }
 
+/// Ask for a picture of the terminal, also while it is hidden. Follow it with
+/// `takePicture`.
+pub fn requestPicture(self: *Surface) void {
+    if (!self.initialized) return;
+    const context = &self.core_surface.renderer.api.context;
+    if (context.captured.swap(null, .acq_rel)) |old| old.destroy(self.core_surface.renderer.api.alloc);
+    context.capture_wanted.store(true, .release);
+    // Becoming visible always draws. This only tells the renderer, because
+    // programs can ask to be told about real changes.
+    self.setRendererVisible(false);
+    self.setRendererVisible(true);
+}
+
+/// The caller owns the picture and must free it with the renderer's allocator.
+pub fn takePicture(self: *Surface, timeout_ms: u32) ?*@import("../../renderer/opengl/wgl.zig").Capture {
+    if (!self.initialized) return null;
+    defer if (!self.core_surface.visible) self.setRendererVisible(false);
+    return self.core_surface.renderer.api.context.waitCapture(timeout_ms);
+}
+
+pub fn freePicture(self: *Surface, picture: anytype) void {
+    picture.destroy(self.core_surface.renderer.api.alloc);
+}
+
+fn setRendererVisible(self: *Surface, visible: bool) void {
+    const thread = &self.core_surface.renderer_thread;
+    _ = thread.mailbox.push(global.io(), .{ .visible = visible }, .{ .forever = {} });
+    thread.wakeup.notify() catch |err| log.warn("error waking renderer err={}", .{err});
+}
+
 pub fn presentFresh(self: *Surface, timeout_ms: u32) bool {
     if (!self.initialized) return true;
     self.core_surface.renderer.api.context.presented_size.store(0, .release);

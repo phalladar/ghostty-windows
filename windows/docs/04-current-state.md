@@ -57,7 +57,7 @@ config, logs, crash reports, known issues), the "Windows" sections of
 | Taskbar progress (OSC 9;4), notifications as tray balloons, `command_finished`, `float_window`, `toggle_visibility`                        | done (P4-06)                                                      | `taskbar.zig`                 |
 | WinRT toast notifications                                                                                                                  | not done (tray balloons used)                                     | P4-06                         |
 | Terminal inspector below its terminal (`ctrl+shift+i`), draggable divider, `export_terminal_io` | done; drawn at 30 fps on the main thread | `Inspector.zig` |
-| Tab overview (`toggle_tab_overview`) with search | done; shows the last frame of each tab, not live | `TabOverview.zig` |
+| Tab overview (`toggle_tab_overview`) with search | done; the pictures are taken when it opens, not live | `TabOverview.zig` |
 | `check_for_updates`                                              | not implemented (`performAction` returns false)                   | `App.zig` `performAction`     |
 | Search bar, overlay scrollbar, command palette                                                                                             | done; keyboard use not hand-tested                                | `Search.zig`, `Scrollbar.zig`, `CommandPalette.zig`|
 | Labels: resize size, link preview, key sequence, read-only                                                                                 | done; link and key labels not hand-tested                         | `Overlay.zig`, `Surface.zig`  |

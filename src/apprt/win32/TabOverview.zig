@@ -1,6 +1,5 @@
 //! The tab overview: a picture of every tab in a grid that covers the window,
-//! with a search field. Windows only keeps the last frame of a hidden tab, so
-//! the pictures don't move.
+//! with a search field. The pictures are taken once and don't move.
 const TabOverview = @This();
 
 const std = @import("std");
@@ -13,7 +12,6 @@ const Search = @import("Search.zig");
 const SplitView = @import("SplitView.zig");
 const TabBar = @import("TabBar.zig");
 const Window = @import("Window.zig");
-const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
 const clipboard = @import("clipboard.zig");
 const edit = @import("edit.zig");
@@ -37,9 +35,44 @@ const VK_LEFT: c.WPARAM = 0x25;
 const VK_RIGHT: c.WPARAM = 0x27;
 const COLOR_HIGHLIGHT: c_int = 13;
 const HALFTONE: c_int = 4;
-const PW_RENDERFULLCONTENT: c.UINT = 2;
+const BI_BITFIELDS: c.DWORD = 3;
 
-extern "user32" fn PrintWindow(hwnd: c.HWND, hdc: c.HDC, flags: c.UINT) callconv(.winapi) c.BOOL;
+const capture_timer: c.UINT_PTR = 1;
+const capture_timeout_ms = 250;
+const capture_budget_ms = 100;
+
+/// A BITMAPINFOHEADER and the masks for RGBA.
+const BITMAPINFO = extern struct {
+    biSize: c.DWORD = 40,
+    biWidth: i32,
+    /// Positive for a picture with the bottom row first.
+    biHeight: i32,
+    biPlanes: u16 = 1,
+    biBitCount: u16 = 32,
+    biCompression: c.DWORD = BI_BITFIELDS,
+    biSizeImage: c.DWORD = 0,
+    biXPelsPerMeter: i32 = 0,
+    biYPelsPerMeter: i32 = 0,
+    biClrUsed: c.DWORD = 0,
+    biClrImportant: c.DWORD = 0,
+    masks: [3]c.DWORD = .{ 0x000000FF, 0x0000FF00, 0x00FF0000 },
+};
+
+extern "gdi32" fn StretchDIBits(
+    hdc: c.HDC,
+    x: c_int,
+    y: c_int,
+    w: c_int,
+    h: c_int,
+    sx: c_int,
+    sy: c_int,
+    sw: c_int,
+    sh: c_int,
+    bits: [*]const u8,
+    info: *const BITMAPINFO,
+    usage: c.UINT,
+    rop: c.DWORD,
+) callconv(.winapi) c_int;
 extern "user32" fn GetSysColor(index: c_int) callconv(.winapi) c.COLORREF;
 extern "gdi32" fn SetStretchBltMode(hdc: c.HDC, mode: c_int) callconv(.winapi) c_int;
 extern "gdi32" fn StretchBlt(
@@ -129,7 +162,8 @@ fn open(self: *TabOverview, window: *Window) !void {
     self.window = window;
     const hwnd = self.hwnd orelse create: {
         const hwnd = c.CreateWindowExW(
-            0,
+            // Layered so that it is opaque over a transparent window.
+            c.WS_EX_LAYERED,
             App.overview_class_name,
             null,
             c.WS_CHILD | c.WS_CLIPSIBLINGS | c.WS_CLIPCHILDREN,
@@ -146,6 +180,7 @@ fn open(self: *TabOverview, window: *Window) !void {
             _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
             _ = c.DestroyWindow(hwnd);
         }
+        _ = c.SetLayeredWindowAttributes(hwnd, 0, 255, c.LWA_ALPHA);
         const field = edit.create(hwnd, window.app.instance) orelse return error.CreateWindowFailed;
         edit.setCue(field, L("Search Tabs"));
         self.field = field;
@@ -156,7 +191,7 @@ fn open(self: *TabOverview, window: *Window) !void {
     window.palette.close();
 
     self.clearShots();
-    for (window.tabs.items) |*tab| self.capture(window, tab);
+    self.captureMissing(capture_budget_ms);
     self.top = 0;
     self.hover = null;
     self.pressed = null;
@@ -175,6 +210,7 @@ pub fn close(self: *TabOverview) void {
     if (!self.active) return;
     self.active = false;
     self.clearShots();
+    if (self.hwnd) |hwnd| _ = c.KillTimer(hwnd, capture_timer);
     const window = self.window orelse return;
     window.relayout();
     if (self.field) |field| if (c.GetFocus() == field) window.focusActive();
@@ -215,6 +251,11 @@ pub fn sync(self: *TabOverview) void {
         );
     }
     self.filter() catch |err| log.warn("error updating tab overview err={}", .{err});
+    // From the timer, so that the layout is finished by then.
+    for (window.tabs.items) |tab| if (!self.hasShot(tab.id)) {
+        _ = c.SetTimer(hwnd, capture_timer, 10, null);
+        break;
+    };
 }
 
 fn filter(self: *TabOverview) !void {
@@ -240,73 +281,110 @@ fn select(self: *TabOverview, id: u64) void {
     self.selected = std.mem.indexOfScalar(u64, self.matches.items, id) orelse return;
 }
 
-/// Take a picture of a tab. Without one the tab shows as empty.
-fn capture(self: *TabOverview, window: *Window, tab: *const Window.Tab) void {
+/// Take the pictures that are missing. The first ones are taken at once and
+/// the rest one at a time from a timer, so that many tabs don't delay it.
+fn captureMissing(self: *TabOverview, budget_ms: u64) void {
+    const window = self.window orelse return;
+    const hwnd = self.hwnd orelse return;
+    const start = c.GetTickCount64();
+    for (window.tabs.items) |*tab| {
+        if (self.hasShot(tab.id)) continue;
+        if (c.GetTickCount64() - start >= budget_ms) {
+            _ = c.SetTimer(hwnd, capture_timer, 10, null);
+            return;
+        }
+        // Without a size, for example while minimized, the next layout tries.
+        if (!self.capture(window, tab)) break;
+        self.refresh();
+    }
+    _ = c.KillTimer(hwnd, capture_timer);
+}
+
+fn hasShot(self: *const TabOverview, id: u64) bool {
+    for (self.shots.items) |shot| if (shot.tab == id) return true;
+    return false;
+}
+
+/// Take a picture of a tab. A tab whose terminal didn't draw in time stays
+/// empty there. Returns false if it can't be taken now.
+fn capture(self: *TabOverview, window: *Window, tab: *const Window.Tab) bool {
     const alloc = window.app.core_app.alloc;
-    const parent = window.hwnd orelse return;
+    const parent = window.hwnd orelse return false;
     const content = window.contentRect(window.tabs.items.len);
     const full_w = content.right - content.left;
     const full_h = content.bottom - content.top;
-    if (full_w <= 0 or full_h <= 0) return;
+    if (full_w <= 0 or full_h <= 0) return false;
     const w = @min(full_w, scale(card_width, c.GetDpiForWindow(parent)));
     const h = @max(1, ratio(full_h, w, full_w));
 
-    const screen = c.GetDC(null) orelse return;
+    const screen = c.GetDC(null) orelse return false;
     defer _ = c.ReleaseDC(null, screen);
-    const dst = c.CreateCompatibleDC(screen) orelse return;
+    const dst = c.CreateCompatibleDC(screen) orelse return false;
     defer _ = c.DeleteDC(dst);
-    const src = c.CreateCompatibleDC(screen) orelse return;
-    defer _ = c.DeleteDC(src);
-    const bitmap = c.CreateCompatibleBitmap(screen, w, h) orelse return;
+    const bitmap = c.CreateCompatibleBitmap(screen, w, h) orelse return false;
     {
         const old = c.SelectObject(dst, bitmap);
         defer if (old) |v| {
             _ = c.SelectObject(dst, v);
         };
         _ = SetStretchBltMode(dst, HALFTONE);
-        const config = &window.app.config;
-        fill(dst, .{ .left = 0, .top = 0, .right = w, .bottom = h }, Window.Chrome.colorRef(config.background));
+        const bg = window.app.config.background;
+        fill(dst, .{ .left = 0, .top = 0, .right = w, .bottom = h }, Window.Chrome.colorRef(bg));
 
         var view: SplitView = .{};
         defer view.deinit(alloc);
         view.compute(alloc, &tab.tree, content, SplitView.gap(c.GetDpiForWindow(parent))) catch {};
+        for (view.leaves.items) |leaf| leaf.surface.requestPicture();
         for (view.leaves.items) |leaf| {
-            const children = [_]?c.HWND{ leaf.surface.hwnd, leaf.surface.inspector.hwnd };
-            for (children) |maybe| {
-                const child = maybe orelse continue;
-                var rect: c.RECT = .{};
-                if (!c.GetWindowRect(child, &rect).toBool()) continue;
-                var pos: c.POINT = .{ .x = rect.left, .y = rect.top };
-                _ = c.ScreenToClient(parent, &pos);
-                const cw = rect.right - rect.left;
-                const ch = rect.bottom - rect.top;
-                if (cw <= 0 or ch <= 0) continue;
-                const picture = c.CreateCompatibleBitmap(screen, cw, ch) orelse continue;
-                defer _ = c.DeleteObject(picture);
-                const old_src = c.SelectObject(src, picture);
-                defer if (old_src) |v| {
-                    _ = c.SelectObject(src, v);
-                };
-                if (!PrintWindow(child, src, PW_RENDERFULLCONTENT).toBool()) continue;
-                _ = StretchBlt(
-                    dst,
-                    ratio(pos.x - content.left, w, full_w),
-                    ratio(pos.y - content.top, h, full_h),
-                    ratio(cw, w, full_w),
-                    ratio(ch, h, full_h),
-                    src,
-                    0,
-                    0,
-                    cw,
-                    ch,
-                    c.SRCCOPY,
-                );
-            }
+            const picture = leaf.surface.takePicture(capture_timeout_ms) orelse continue;
+            defer leaf.surface.freePicture(picture);
+            const child = leaf.surface.hwnd orelse continue;
+            var rect: c.RECT = .{};
+            if (!c.GetWindowRect(child, &rect).toBool()) continue;
+            var pos: c.POINT = .{ .x = rect.left, .y = rect.top };
+            _ = c.ScreenToClient(parent, &pos);
+
+            blend(picture.pixels, .{ bg.r, bg.g, bg.b });
+            const info: BITMAPINFO = .{
+                .biWidth = @intCast(picture.width),
+                .biHeight = @intCast(picture.height),
+            };
+            _ = StretchDIBits(
+                dst,
+                ratio(pos.x - content.left, w, full_w),
+                ratio(pos.y - content.top, h, full_h),
+                ratio(rect.right - rect.left, w, full_w),
+                ratio(rect.bottom - rect.top, h, full_h),
+                0,
+                0,
+                info.biWidth,
+                info.biHeight,
+                picture.pixels.ptr,
+                &info,
+                0,
+                c.SRCCOPY,
+            );
         }
     }
     self.shots.append(alloc, .{ .tab = tab.id, .bitmap = bitmap, .width = w, .height = h }) catch {
         _ = c.DeleteObject(bitmap);
+        return false;
     };
+    return true;
+}
+
+/// Put premultiplied pixels on an opaque background.
+fn blend(pixels: []u8, bg: [3]u8) void {
+    var i: usize = 0;
+    while (i + 4 <= pixels.len) : (i += 4) {
+        const rest: u32 = 255 - @as(u32, pixels[i + 3]);
+        if (rest == 0) continue;
+        for (0..3) |n| {
+            const v = pixels[i + n] + (bg[n] * rest + 127) / 255;
+            pixels[i + n] = @intCast(@min(v, 255));
+        }
+        pixels[i + 3] = 255;
+    }
 }
 
 fn ratio(v: i32, to: i32, from: i32) i32 {
@@ -442,14 +520,6 @@ fn paint(self: *TabOverview, hwnd: c.HWND) void {
     };
     self.draw(hdc, rect);
 
-    if (backdrop.opacity(&window.app.config) < 255) {
-        if (backdrop.Buffer.begin(screen, rect)) |buffer| {
-            defer buffer.end();
-            _ = c.BitBlt(buffer.hdc, 0, 0, rect.right, rect.bottom, hdc, 0, 0, c.SRCCOPY);
-            buffer.setAlpha(null, 255);
-            return;
-        }
-    }
     _ = c.BitBlt(screen, 0, 0, rect.right, rect.bottom, hdc, 0, 0, c.SRCCOPY);
 }
 
@@ -667,6 +737,10 @@ pub fn wndProc(
             return 0;
         },
         c.WM_ERASEBKGND => return 1,
+        c.WM_TIMER => {
+            if (wparam == capture_timer) self.captureMissing(1);
+            return 0;
+        },
         c.WM_NCDESTROY => {
             // The window is being destroyed and takes us with it.
             _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
@@ -730,4 +804,11 @@ test "tab overview grid" {
     try testing.expectEqual(Hit{ .tab = 4 }, g.hit(r.right - 1, r.bottom - 1).?);
     try testing.expectEqual(Hit{ .close = 0 }, g.hit(g.closeButton(0).left, g.closeButton(0).top).?);
     try testing.expect(g.hit(1, 300) == null);
+}
+
+test "tab overview blends transparent pixels" {
+    const testing = std.testing;
+    var pixels = [_]u8{ 10, 20, 30, 255, 0, 0, 0, 0, 50, 50, 50, 128 };
+    blend(&pixels, .{ 100, 100, 100 });
+    try testing.expectEqualSlices(u8, &.{ 10, 20, 30, 255, 100, 100, 100, 255, 100, 100, 100, 255 }, &pixels);
 }
