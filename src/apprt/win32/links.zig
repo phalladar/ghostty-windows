@@ -201,8 +201,10 @@ test "link display string" {
         try testing.expectEqualStrings(case[1], shown);
     }
 
-    const long = "a" ++ "ä" ** max_shown;
-    const shown = cut(long);
+    var long: [1 + 2 * max_shown]u8 = undefined;
+    long[0] = 'a';
+    for (long[1..], 0..) |*b, i| b.* = "ä"[i % 2];
+    const shown = cut(&long);
     try testing.expect(shown.len <= max_shown);
     try testing.expect(std.unicode.utf8ValidateSlice(shown));
 }
