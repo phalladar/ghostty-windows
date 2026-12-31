@@ -935,6 +935,8 @@ pub fn setSizeLimit(self: *Window, limit: apprt.action.SizeLimit) void {
 }
 
 pub fn setInitialSize(self: *Window, width: u32, height: u32) void {
+    // Sized by quick-terminal-size instead.
+    if (self.quick) return;
     const hwnd = self.hwnd orelse return;
     if (c.IsWindowVisible(hwnd).toBool()) return;
     self.initial_size = .{ .width = width, .height = height };
