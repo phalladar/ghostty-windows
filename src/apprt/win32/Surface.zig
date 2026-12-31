@@ -195,6 +195,7 @@ pub fn create(
     log.debug("core surface initialized", .{});
 
     self.updateSize();
+    self.split_handle.update(self);
     self.core_surface.sizeCallback(self.size) catch |err| {
         log.warn("error in size callback err={}", .{err});
     };
