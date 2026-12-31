@@ -505,7 +505,6 @@ fn paint(self: *TabOverview, hwnd: c.HWND) void {
     var ps: c.PAINTSTRUCT = .{};
     const screen = c.BeginPaint(hwnd, &ps) orelse return;
     defer _ = c.EndPaint(hwnd, &ps);
-    const window = self.window orelse return;
     var rect: c.RECT = .{};
     _ = c.GetClientRect(hwnd, &rect);
     if (rect.right <= 0 or rect.bottom <= 0) return;
