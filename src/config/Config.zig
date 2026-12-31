@@ -7176,6 +7176,51 @@ pub const Keybinds = struct {
                 .{ .key = .{ .physical = .f11 } },
                 .{ .toggle_fullscreen = {} },
             );
+
+            // The Mac has defaults for these. Windows keeps most Win key
+            // shortcuts for itself, so these don't use it.
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .unicode = 'k' }, .mods = .{ .ctrl = true, .shift = true } },
+                .{ .clear_screen = {} },
+                .{ .performable = true },
+            );
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .physical = .f3 } },
+                .{ .navigate_search = .next },
+                .{ .performable = true },
+            );
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .physical = .f3 }, .mods = .{ .shift = true } },
+                .{ .navigate_search = .previous },
+                .{ .performable = true },
+            );
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .physical = .arrow_up }, .mods = .{ .alt = true, .shift = true } },
+                .{ .resize_split = .{ .up, 10 } },
+                .{ .performable = true },
+            );
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .physical = .arrow_down }, .mods = .{ .alt = true, .shift = true } },
+                .{ .resize_split = .{ .down, 10 } },
+                .{ .performable = true },
+            );
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .physical = .arrow_left }, .mods = .{ .alt = true, .shift = true } },
+                .{ .resize_split = .{ .left, 10 } },
+                .{ .performable = true },
+            );
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .physical = .arrow_right }, .mods = .{ .alt = true, .shift = true } },
+                .{ .resize_split = .{ .right, 10 } },
+                .{ .performable = true },
+            );
         } else {
             try self.set.put(
                 alloc,
