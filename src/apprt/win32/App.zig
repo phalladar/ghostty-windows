@@ -11,6 +11,9 @@ const Window = @import("Window.zig");
 const Surface = @import("Surface.zig");
 const TabBar = @import("TabBar.zig");
 const Overlay = @import("Overlay.zig");
+const Search = @import("Search.zig");
+const Scrollbar = @import("Scrollbar.zig");
+const CommandPalette = @import("CommandPalette.zig");
 const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
 const dialogs = @import("dialogs.zig");
@@ -24,6 +27,9 @@ pub const window_class_name = L("GhosttyWindow");
 pub const surface_class_name = L("GhosttySurface");
 pub const tab_bar_class_name = L("GhosttyTabBar");
 pub const overlay_class_name = L("GhosttyOverlay");
+pub const search_class_name = L("GhosttySearch");
+pub const scrollbar_class_name = L("GhosttyScrollbar");
+pub const palette_class_name = L("GhosttyCommandPalette");
 
 const WM_GHOSTTY_TICK = c.WM_APP + 1;
 const WM_GHOSTTY_COLOR_SCHEME = c.WM_APP + 2;
@@ -164,9 +170,39 @@ fn registerClasses(instance: ?c.HINSTANCE) !void {
         .lpszClassName = overlay_class_name,
     };
     if (c.RegisterClassExW(&overlay_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(overlay_class_name, instance);
+
+    const search_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = Search.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = search_class_name,
+    };
+    if (c.RegisterClassExW(&search_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(search_class_name, instance);
+
+    const scrollbar_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = Scrollbar.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = scrollbar_class_name,
+    };
+    if (c.RegisterClassExW(&scrollbar_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(scrollbar_class_name, instance);
+
+    const palette_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = CommandPalette.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = palette_class_name,
+    };
+    if (c.RegisterClassExW(&palette_wc) == 0) return error.RegisterClassFailed;
 }
 
 fn unregisterClasses(instance: ?c.HINSTANCE) void {
+    _ = c.UnregisterClassW(palette_class_name, instance);
+    _ = c.UnregisterClassW(scrollbar_class_name, instance);
+    _ = c.UnregisterClassW(search_class_name, instance);
     _ = c.UnregisterClassW(overlay_class_name, instance);
     _ = c.UnregisterClassW(tab_bar_class_name, instance);
     _ = c.UnregisterClassW(surface_class_name, instance);
@@ -464,6 +500,7 @@ fn configChanged(self: *App, target: apprt.Target, config: *const Config) void {
             for (self.windows.items) |window| {
                 window.applyChrome(chrome);
                 window.updateDimming();
+                window.palette.close();
             }
         },
         .surface => |core_surface| core_surface.rt_surface.window.applyChrome(chrome),
@@ -649,6 +686,36 @@ pub fn performAction(
                 log.warn("error copying title err={}", .{err});
                 return false;
             };
+        },
+
+        .start_search => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.search.start(surface, value.needle);
+        },
+
+        .end_search => {
+            const surface = targetSurface(target) orelse return false;
+            surface.search.end();
+        },
+
+        .search_total => {
+            const surface = targetSurface(target) orelse return false;
+            surface.search.setTotal(value.total);
+        },
+
+        .search_selected => {
+            const surface = targetSurface(target) orelse return false;
+            surface.search.setSelected(value.selected);
+        },
+
+        .scrollbar => {
+            const surface = targetSurface(target) orelse return false;
+            surface.scrollbar.update(surface, value);
+        },
+
+        .toggle_command_palette => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.window.palette.toggle(surface.window);
         },
 
         .readonly => {

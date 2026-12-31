@@ -77,6 +77,10 @@ pub const Palette = struct {
         return .{ .r = lerp(a.r, b.r, t), .g = lerp(a.g, b.g, t), .b = lerp(a.b, b.b, t) };
     }
 
+    pub fn mixColor(a: configpkg.Config.Color, b: configpkg.Config.Color, t: f32) c.COLORREF {
+        return Window.Chrome.colorRef(mix(a, b, t));
+    }
+
     fn mixRef(a: configpkg.Config.Color, b: c.COLORREF, t: f32) c.COLORREF {
         return Window.Chrome.colorRef(mix(a, .{
             .r = @truncate(b),

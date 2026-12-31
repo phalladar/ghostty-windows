@@ -15,6 +15,8 @@ const key = @import("key.zig");
 const dialogs = @import("dialogs.zig");
 const ime = @import("ime.zig");
 const Overlay = @import("Overlay.zig");
+const Search = @import("Search.zig");
+const Scrollbar = @import("Scrollbar.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -50,6 +52,8 @@ resize_overlay: Overlay = .{},
 link_overlay: Overlay = .{},
 key_overlay: Overlay = .{},
 readonly_overlay: Overlay = .{},
+search: Search = .{},
+scrollbar: Scrollbar = .{},
 link_url: ?[]const u8 = null,
 key_sequence: std.ArrayList(u8) = .empty,
 key_tables: std.ArrayList([]const u8) = .empty,
@@ -151,6 +155,8 @@ pub fn destroy(self: *Surface) void {
 
     self.deinit();
 
+    self.search.deinit();
+    self.scrollbar.deinit();
     self.dim_overlay.deinit(alloc);
     self.resize_overlay.deinit(alloc);
     self.link_overlay.deinit(alloc);
@@ -326,6 +332,14 @@ fn layoutOverlays(self: *Surface) void {
     self.showLinkPreview();
     self.showKeyState();
     self.setReadonly(self.readonly);
+    self.search.layout();
+    self.scrollbar.layout();
+}
+
+/// The window that gets the keyboard when our terminal window is activated.
+pub fn focusTarget(self: *const Surface) ?c.HWND {
+    if (self.search.active and self.search.focused) return self.search.field;
+    return self.hwnd;
 }
 
 fn showResizeOverlay(self: *Surface) void {
@@ -446,7 +460,8 @@ fn formatKeyState(self: *const Surface, alloc: std.mem.Allocator, text: *std.Arr
     try text.appendSlice(alloc, " …");
 }
 
-fn triggerLabel(buf: []u8, trigger: input.Binding.Trigger) []const u8 {
+/// A readable name for a key, such as "Ctrl+Shift+P".
+pub fn triggerLabel(buf: []u8, trigger: input.Binding.Trigger) []const u8 {
     var writer: std.Io.Writer = .fixed(buf);
     writeTriggerLabel(&writer, trigger) catch {};
     return writer.buffered();
@@ -619,6 +634,7 @@ fn mouseMove(self: *Surface, wparam: c.WPARAM, lparam: c.LPARAM) void {
     if (pos.x == self.cursor_pos.x and pos.y == self.cursor_pos.y) return;
     self.cursor_pos = pos;
     if (!self.initialized) return;
+    if (self.mouse_buttons == 0) self.scrollbar.hover(self, x);
     self.core_surface.cursorPosCallback(pos, mouseMods(wparam)) catch |err| {
         log.warn("error in cursor pos callback err={}", .{err});
     };
@@ -1064,6 +1080,7 @@ pub fn wndProc(
         c.WM_ERASEBKGND => return 1,
 
         c.WM_SETFOCUS => {
+            self.search.focused = false;
             self.focusChanged(true);
             self.window.surfaceFocused(self);
             return 0;

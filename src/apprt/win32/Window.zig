@@ -7,6 +7,7 @@ const App = @import("App.zig");
 const CoreSurface = @import("../../Surface.zig");
 const Surface = @import("Surface.zig");
 const TabBar = @import("TabBar.zig");
+const CommandPalette = @import("CommandPalette.zig");
 const SplitView = @import("SplitView.zig");
 const c = @import("c.zig");
 const dialogs = @import("dialogs.zig");
@@ -35,6 +36,7 @@ size_limit: apprt.action.SizeLimit = .{
     .max_height = 0,
 },
 title_override: ?[:0]const u8 = null,
+palette: CommandPalette = .{},
 /// Size from window-width/window-height, in unscaled client pixels.
 initial_size: ?apprt.action.InitialSize = null,
 bell_ringing: bool = false,
@@ -1220,7 +1222,7 @@ pub fn wndProc(
 
         c.WM_SETFOCUS => {
             if (self.activeSurface()) |surface| {
-                if (surface.hwnd) |child| _ = c.SetFocus(child);
+                if (surface.focusTarget()) |child| _ = c.SetFocus(child);
             }
             return 0;
         },
@@ -1232,7 +1234,7 @@ pub fn wndProc(
             if (active and !minimized) {
                 self.clearBell();
                 if (self.activeSurface()) |surface| {
-                    if (surface.hwnd) |child| {
+                    if (surface.focusTarget()) |child| {
                         _ = c.SetFocus(child);
                         return 0;
                     }
@@ -1302,6 +1304,7 @@ pub fn wndProc(
             self.hwnd = null;
             const app = self.app;
             if (self.title_override) |v| app.core_app.alloc.free(v);
+            self.palette.deinit(app.core_app.alloc);
             self.tabs.deinit(app.core_app.alloc);
             self.split_view.deinit(app.core_app.alloc);
             app.removeWindow(self);

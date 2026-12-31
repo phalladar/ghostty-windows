@@ -537,3 +537,8 @@ pub extern "user32" fn TrackPopupMenu(menu: HMENU, flags: UINT, x: c_int, y: c_i
 pub extern "user32" fn DestroyMenu(menu: HMENU) callconv(.winapi) BOOL;
 pub extern "user32" fn IsWindowArranged(hwnd: HWND) callconv(.winapi) BOOL;
 pub extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+pub const VK_RETURN: UINT = 0x0D;
+pub const VK_UP: UINT = 0x26;
+pub const VK_DOWN: UINT = 0x28;
+pub const DT_RIGHT: UINT = 0x00000002;
+pub extern "gdi32" fn SetBkColor(hdc: HDC, color: COLORREF) callconv(.winapi) COLORREF;
