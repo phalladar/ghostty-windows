@@ -96,6 +96,7 @@ focused_ms: u64 = 0,
 overlay_size: apprt.SurfaceSize = .{ .width = 0, .height = 0 },
 
 const WM_GHOSTTY_FOCUS = c.WM_APP + 0x50;
+const WM_GHOSTTY_READONLY = c.WM_APP + 0x52;
 const resize_overlay_timer_id: c.UINT_PTR = 0x6701;
 
 /// Size changes this soon after creation or focus come from layout and not
@@ -625,7 +626,36 @@ fn showLinkPreview(self: *Surface) void {
 pub fn setReadonly(self: *Surface, readonly: bool) void {
     self.readonly = readonly;
     if (!readonly) return self.readonly_overlay.hide();
-    self.showLabel(&self.readonly_overlay, "Read-only", .{ .x = .right, .y = .top });
+    const overlay = &self.readonly_overlay;
+    self.showLabel(overlay, "Read-only", .{ .x = .right, .y = .top });
+    overlay.foreground = 0x6697CC;
+    if (overlay.hwnd) |hwnd| _ = c.InvalidateRect(hwnd, null, .FALSE);
+}
+
+/// Whether a point is on the label of a read-only terminal.
+fn onReadonly(self: *const Surface, x: i32, y: i32) bool {
+    if (!self.readonly or !self.readonly_overlay.visible()) return false;
+    var rect: c.RECT = .{};
+    _ = c.GetClientRect(self.readonly_overlay.hwnd.?, &rect);
+    const width: i32 = @intCast(self.size.width);
+    return x >= width - rect.right and x < width and y >= 0 and y < rect.bottom;
+}
+
+/// Explain the read-only mode and offer to end it.
+fn askReadonly(self: *Surface) void {
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const app = self.app;
+    const owner = self.window;
+    if (!dialogs.confirm(owner.hwnd, .{
+        .main = L("Read-Only Mode"),
+        .content = L("This terminal is in read-only mode. You can still view, select, and scroll through " ++
+            "the content, but no input events will be sent to the running application."),
+        .yes = L("Disable"),
+        .icon = .information,
+    })) return;
+    if (!dialogs.liveSurface(app, self, owner) or !self.readonly) return;
+    _ = self.core_surface.performBindingAction(.toggle_readonly) catch |err|
+        log.warn("error ending read-only mode err={}", .{err});
 }
 
 pub fn keySequence(self: *Surface, value: apprt.action.KeySequence) !void {
@@ -820,6 +850,8 @@ pub fn setMouseVisibility(self: *Surface, visible: bool) void {
 
 fn currentCursor(self: *const Surface) ?c.HCURSOR {
     if (self.mouse_hidden) return null;
+    if (self.onReadonly(@intFromFloat(self.cursor_pos.x), @intFromFloat(self.cursor_pos.y)))
+        return c.LoadCursorW(null, c.IDC_HAND);
     return c.LoadCursorW(null, switch (self.mouse_shape) {
         .default, .context_menu, .alias, .copy, .zoom_in, .zoom_out => c.IDC_ARROW,
         .help => c.IDC_HELP,
@@ -1344,6 +1376,11 @@ pub fn wndProc(
             return 0;
         },
 
+        WM_GHOSTTY_READONLY => {
+            self.askReadonly();
+            return 0;
+        },
+
         WM_GHOSTTY_FOCUS => {
             self.applyFocus();
             return 0;
@@ -1375,6 +1412,10 @@ pub fn wndProc(
         },
 
         c.WM_LBUTTONDOWN => {
+            if (self.onReadonly(@as(i16, @bitCast(c.loword(lparam))), @as(i16, @bitCast(c.hiword(lparam))))) {
+                _ = c.PostMessageW(hwnd, WM_GHOSTTY_READONLY, 0, 0);
+                return 0;
+            }
             self.mouseButton(.press, .left, wparam, lparam);
             return 0;
         },

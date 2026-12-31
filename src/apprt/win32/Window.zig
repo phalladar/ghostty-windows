@@ -1215,6 +1215,8 @@ pub fn toggleSplitZoom(self: *Window, surface: *Surface) bool {
         tab.focused = surface;
     }
     self.layout();
+    self.tab_bar.invalidate();
+    self.refreshTitle();
     return true;
 }
 
@@ -1232,7 +1234,12 @@ fn refreshTitle(self: *Window) void {
     const base: []const u8 = self.title_override orelse
         if (self.active < self.tabs.items.len) self.tabTitle(self.active) else "Ghostty";
     const prefix: []const u8 = if (self.bell_ringing) "\u{1F514} " else "";
-    const full = std.mem.concat(alloc, u8, &.{ prefix, base }) catch return;
+    // With tabs, the tab shows this.
+    const zoomed = self.active < self.tabs.items.len and
+        self.tabs.items[self.active].tree.zoomed != null and
+        !self.tabBarVisible(self.tabs.items.len);
+    const zoom: []const u8 = if (zoomed) "\u{1F50D} " else "";
+    const full = std.mem.concat(alloc, u8, &.{ prefix, zoom, base }) catch return;
     defer alloc.free(full);
     const wide = std.unicode.utf8ToUtf16LeAllocZ(alloc, full) catch return;
     defer alloc.free(wide);

@@ -23,6 +23,8 @@ else that differs is a bug.
 | `font-size` is 12 instead of 13 | Ghostty's default outside macOS |
 | Closing the last window ends Ghostty, unless a global shortcut or a quick terminal needs it. Its undo steps are lost | What Windows users expect. `quit-after-last-window-closed` changes it |
 | Starting Ghostty again opens a new window instead of only showing the old one | As on Linux, see `gtk-single-instance` |
+| Without a tab bar, a magnifying glass in the title marks a zoomed split, not a button | The title bar belongs to Windows |
+| Renaming a tab opens a dialog instead of editing in the tab | |
 | The mouse shows four arrows on the handle of a split, not a hand | Windows has no hand for dragging |
 | Tab colors are in a submenu with names, not a row of circles | The usual form of a Windows menu |
 
@@ -34,5 +36,8 @@ else that differs is a bug.
 | Windows aren't restored after a crash or a forced end | The state is written when Ghostty exits or Windows shuts down |
 | The quick terminal doesn't slide when another monitor is next to its edge | It would be seen on that monitor. It appears at once |
 | The quick terminal doesn't fade while it slides | |
+| No "New Ghostty Window Here" for folders in the Explorer | Needs an installer that registers it |
+| No About window | `ghostty +version` shows the version |
+| No automation like AppleScript and Shortcuts | |
 | `quick-terminal-space-behavior` has no effect | Virtual desktops have no public interface that fits |
 | Canceling the confirmation of an undone new tab uses up that step | |

@@ -19,6 +19,13 @@ const tab_padding = 10;
 const close_size = 16;
 const glyph_size = 8;
 const dot_size = 8;
+const zoom_size = 10;
+/// Narrower tabs don't show their shortcut.
+const min_shortcut_width = 120;
+
+const COLOR_HIGHLIGHT: c_int = 13;
+extern "user32" fn GetSysColor(index: c_int) callconv(.winapi) c.COLORREF;
+extern "user32" fn GetDoubleClickTime() callconv(.winapi) c.UINT;
 
 hwnd: ?c.HWND = null,
 font: ?c.HFONT = null,
@@ -27,6 +34,10 @@ tracking: bool = false,
 drag: ?Drag = null,
 drop_hint: ?usize = null,
 overlay: bool = false,
+/// The last click on a tab, to notice a double click.
+click: ?Click = null,
+
+const Click = struct { tab: u64, time: i32, x: i32 };
 
 const Drag = struct {
     surface: *Surface,
@@ -51,6 +62,8 @@ const Float = struct {
 const Hit = union(enum) {
     tab: usize,
     close: usize,
+    /// The button that ends the zoom of a split.
+    zoom: usize,
     new,
 };
 
@@ -194,6 +207,12 @@ const Layout = struct {
         return .{ .left = right - size, .top = top, .right = right, .bottom = top + size };
     }
 
+    fn zoomIn(self: Layout, t: c.RECT) c.RECT {
+        const r = self.closeIn(t);
+        const size = r.right - r.left;
+        return .{ .left = r.left - size, .top = r.top, .right = r.left, .bottom = r.bottom };
+    }
+
     fn new(self: Layout) c.RECT {
         const left = self.tab_width * @as(i32, @intCast(self.count));
         return .{ .left = left, .top = 0, .right = left + self.height, .bottom = self.height };
@@ -299,7 +318,7 @@ fn drawTab(self: *TabBar, hdc: c.HDC, palette: Palette, layout: Layout, i: usize
     const alloc = win.app.core_app.alloc;
     const active = i == win.active;
     const hovered = if (self.hover) |hv| switch (hv) {
-        .tab, .close => |idx| idx == i,
+        .tab, .close, .zoom => |idx| idx == i,
         .new => false,
     } else false;
     if (active) {
@@ -319,6 +338,19 @@ fn drawTab(self: *TabBar, hdc: c.HDC, palette: Palette, layout: Layout, i: usize
         .right = close.left - scale(4, layout.dpi),
         .bottom = r.bottom,
     };
+    if (win.tabs.items[i].tree.zoomed != null) {
+        const zoom = layout.zoomIn(r);
+        const zoom_hovered = if (self.hover) |hv| switch (hv) {
+            .zoom => |idx| idx == i,
+            else => false,
+        } else false;
+        if (zoom_hovered) fill(hdc, zoom, palette.separator);
+        shrink(hdc, zoom, if (active) GetSysColor(COLOR_HIGHLIGHT) else palette.text_inactive, scale(zoom_size, layout.dpi));
+        text_rect.right = zoom.left - scale(4, layout.dpi);
+    }
+    if (layout.tab_width >= scale(min_shortcut_width, layout.dpi)) {
+        self.drawShortcut(hdc, i, &text_rect, if (active) palette.text else palette.text_inactive, layout.dpi);
+    }
     const color = win.tabs.items[i].color;
     if (color != .none) {
         const size = scale(dot_size, layout.dpi);
@@ -346,6 +378,45 @@ fn drawTab(self: *TabBar, hdc: c.HDC, palette: Palette, layout: Layout, i: usize
         if (close_hovered) fill(hdc, close, palette.separator);
         const cross_color = if (active or close_hovered) palette.text else palette.text_inactive;
         cross(hdc, close, cross_color, scale(glyph_size, layout.dpi), false);
+    }
+}
+
+/// Draw the shortcut that goes to a tab at the right, and make the rest of the
+/// room smaller.
+fn drawShortcut(self: *TabBar, hdc: c.HDC, i: usize, rect: *c.RECT, color: c.COLORREF, dpi: c.UINT) void {
+    if (i >= 9) return;
+    const app = self.window().app;
+    const trigger = app.config.keybind.set.getTrigger(.{ .goto_tab = i + 1 }) orelse return;
+    var buf: [64]u8 = undefined;
+    const alloc = app.core_app.alloc;
+    const wide = std.unicode.utf8ToUtf16LeAlloc(alloc, Surface.triggerLabel(&buf, trigger)) catch return;
+    defer alloc.free(wide);
+    var needed: c.RECT = .{};
+    const flags = c.DT_SINGLELINE | c.DT_VCENTER | c.DT_NOPREFIX;
+    _ = c.DrawTextW(hdc, wide.ptr, @intCast(wide.len), &needed, flags | c.DT_CALCRECT);
+    const width = needed.right - needed.left;
+    // The title is more important.
+    if (2 * width > rect.right - rect.left) return;
+    var at = rect.*;
+    at.left = at.right - width;
+    _ = c.SetTextColor(hdc, color);
+    _ = c.DrawTextW(hdc, wide.ptr, @intCast(wide.len), &at, flags);
+    rect.right = at.left - scale(6, dpi);
+}
+
+/// Two arrows that point at each other.
+fn shrink(hdc: c.HDC, r: c.RECT, color: c.COLORREF, size: i32) void {
+    const cx = @divTrunc(r.left + r.right, 2);
+    const cy = @divTrunc(r.top + r.bottom, 2);
+    const half = @divTrunc(size, 2);
+    const head = @divTrunc(half * 3, 4);
+    const width: c_int = @max(1, @divTrunc(size, 8));
+    for ([_]i32{ 1, -1 }) |s| {
+        const x = cx + s;
+        const y = cy - s;
+        line(hdc, color, width, x, y, cx + s * (half + 1), cy - s * (half + 1));
+        line(hdc, color, width, x, y, x + s * head, y);
+        line(hdc, color, width, x, y, x, y - s * head);
     }
 }
 
@@ -390,7 +461,25 @@ fn hitAt(self: *TabBar, lparam: c.LPARAM) ?Hit {
     const layout = Layout.init(self) orelse return null;
     const x: i16 = @bitCast(c.loword(lparam));
     const y: i16 = @bitCast(c.hiword(lparam));
-    return layout.hit(x, y);
+    const hit = layout.hit(x, y) orelse return null;
+    switch (hit) {
+        .tab => |i| if (self.window().tabs.items[i].tree.zoomed != null and
+            contains(layout.zoomIn(layout.tab(i)), x, y)) return .{ .zoom = i },
+        else => {},
+    }
+    return hit;
+}
+
+/// Whether this click on a tab is the second one of a double click.
+fn doubleClick(self: *TabBar, id: u64, x: i32) bool {
+    const now = c.GetMessageTime();
+    const last = self.click;
+    self.click = .{ .tab = id, .time = now, .x = x };
+    const v = last orelse return false;
+    if (v.tab != id or @abs(x - v.x) > c.GetSystemMetrics(c.SM_CXDRAG)) return false;
+    if (@as(u32, @bitCast(now -% v.time)) > GetDoubleClickTime()) return false;
+    self.click = null;
+    return true;
 }
 
 fn xOf(lparam: c.LPARAM) i32 {
@@ -729,10 +818,17 @@ pub fn wndProc(
             const win = self.window();
             switch (hit) {
                 .tab => |i| {
+                    if (self.doubleClick(win.tabs.items[i].id, xOf(lparam))) {
+                        const surface = win.tabs.items[i].focused;
+                        if (surface.initialized) _ = surface.core_surface.performBindingAction(.prompt_tab_title) catch |err|
+                            log.warn("error renaming tab err={}", .{err});
+                        return 0;
+                    }
                     win.selectTab(i);
                     self.beginDrag(hwnd, i, xOf(lparam), yOf(lparam));
                 },
                 .close => |i| win.closeTabAt(i),
+                .zoom => |i| _ = win.toggleSplitZoom(win.tabs.items[i].focused),
                 .new => win.newTab(null),
             }
             return 0;
@@ -761,7 +857,7 @@ pub fn wndProc(
             if (self.drag != null) return 0;
             switch (self.hitAt(lparam) orelse return 0) {
                 // The window can be gone when this returns.
-                .tab, .close => |i| tabmenu.show(self.window(), i),
+                .tab, .close, .zoom => |i| tabmenu.show(self.window(), i),
                 .new => {},
             }
             return 0;
@@ -771,7 +867,7 @@ pub fn wndProc(
             if (self.drag != null) return 0;
             const hit = self.hitAt(lparam) orelse return 0;
             switch (hit) {
-                .tab, .close => |i| self.window().closeTabAt(i),
+                .tab, .close, .zoom => |i| self.window().closeTabAt(i),
                 .new => {},
             }
             return 0;
