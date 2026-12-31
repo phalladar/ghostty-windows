@@ -340,9 +340,11 @@ pub fn unsafeLinkCodepoint(cp: u21) bool {
 }
 
 fn windowsUnsafeExtension(path: []const u8) bool {
-    const trimmed = std.mem.trimEnd(u8, path, ". ");
-    const base_start = if (std.mem.lastIndexOfAny(u8, trimmed, "\\/")) |idx| idx + 1 else 0;
-    const base = trimmed[base_start..];
+    const base_start = if (std.mem.lastIndexOfAny(u8, path, "\\/")) |idx| idx + 1 else 0;
+    const base = std.mem.trimEnd(u8, path[base_start..], ". ");
+    // Windows drops a last component such as "." or "x\..", so the file is an
+    // earlier component: "cmd.exe\." is cmd.exe.
+    if (base.len == 0) return true;
     const dot = std.mem.lastIndexOfScalar(u8, base, '.') orelse return false;
     const ext = base[dot + 1 ..];
     for (windows_unsafe_extensions) |unsafe| {
@@ -375,6 +377,10 @@ test "windows OSC 8 link safety" {
     try testing.expect(windowsUnsafeExtension("C:\\x\\run.Bat. "));
     try testing.expect(!windowsUnsafeExtension("C:\\x.exe\\notes.txt"));
     try testing.expect(!windowsUnsafeExtension("C:\\x\\README"));
+    try testing.expect(windowsUnsafeExtension("C:\\x\\run.exe\\"));
+    try testing.expect(windowsUnsafeExtension("C:\\x\\run.exe\\."));
+    try testing.expect(windowsUnsafeExtension("C:\\x\\run.exe\\y\\.."));
+    try testing.expect(!windowsUnsafeExtension("C:\\x\\..\\notes.txt"));
 }
 
 fn openThread(io: std.Io, exe_: std.process.Child) void {
@@ -413,7 +419,12 @@ test "windows plain path link safety" {
 
     _ = try windowsPlainPathTarget("C:\\Windows", &buf);
     _ = try windowsPlainPathTarget("C:/Windows/", &buf);
+    _ = try windowsPlainPathTarget("C:\\Windows\\System32\\drivers\\etc\\hosts", &buf);
+    _ = try windowsPlainPathTarget("C:\\Windows\\System32\\..", &buf);
     try testing.expectError(error.UnsafeFile, windowsPlainPathTarget("C:\\Windows\\System32\\cmd.exe", &buf));
+    try testing.expectError(error.UnsafeFile, windowsPlainPathTarget("C:\\Windows\\System32\\cmd.exe\\.", &buf));
+    try testing.expectError(error.UnsafeFile, windowsPlainPathTarget("C:\\Windows\\System32\\cmd.exe\\x\\..", &buf));
+    try testing.expectError(error.UnsafeFile, windowsPlainPathTarget("C:/Windows/System32/cmd.exe/.", &buf));
     try testing.expectError(error.InaccessibleFile, windowsPlainPathTarget("C:\\definitely-not-here.txt", &buf));
     try testing.expectError(error.InaccessibleFile, windowsPlainPathTarget("cmd", &buf));
     try testing.expectError(error.InaccessibleFile, windowsPlainPathTarget("src/main.zig", &buf));

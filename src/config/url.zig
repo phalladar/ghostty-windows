@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const oni = @import("oniguruma");
 
 /// Default URL/path regex. This is used to detect URLs and file paths in
@@ -106,19 +107,73 @@ const bare_relative_path_branch =
     path_chars ++ "+" ++
     no_trailing_colon;
 
-pub const regex =
+const default_regex =
     scheme_url_branch ++
     "|" ++
     rooted_or_relative_path_branch ++
     "|" ++
     bare_relative_path_branch;
 
+// One character of a Windows path, or a group in parentheses such as the
+// "(x86)" of "Program Files (x86)". A group at the end of a word isn't part
+// of the path, because compilers print positions as "main.cpp(12)". A colon
+// isn't either: it only follows a drive, so "main.zig:12" gives "main.zig".
+const windows_path_atom =
+    \\(?:[\w\-.~\\\/#@!$&+;=%]|\([\w\-. ]*\)(?=[\w\-.\\\/]))
+;
+
+// A single space inside of a path. It ends the path if a file extension comes
+// before it, or if another path, a URL or a shell operator comes after it.
+const windows_path_space =
+    \\(?<!\.[A-Za-z]\w{0,4}) (?!\w+:\/\/|[A-Za-z]:[\\\/]|\.{0,2}[\\\/]|~[\\\/]|&&)
+;
+
+// The start of a path that can't be anything else: a drive, a share, or a
+// relative path that begins with ., .., ~ or a dotted directory. Apart from
+// drives these need a backslash, the default branches have the others.
+const windows_rooted_path_prefix =
+    \\(?:(?<!\w)[A-Za-z]:[\\\/]|(?<![\w\\\/:])\\\\(?=\w)|(?<![\w.\\\/])\.\.?(?:\/[\w\-.]+)*\\|(?<!\w)~(?:\/[\w\-.]+)*\\|(?<![\w.\\\/])\.\w[\w\-.]*(?:\/[\w\-.]+)*\\)
+;
+
+const windows_rooted_path_branch =
+    windows_rooted_path_prefix ++
+    windows_path_atom ++ "*" ++
+    "(?:" ++ windows_path_space ++ windows_path_atom ++ "+)*";
+
+// Bare relative paths such as src\config\url.zig. As with forward slashes
+// these need a dot, and can't have spaces.
+const windows_bare_relative_path_branch =
+    \\(?<![\w\\\/$%~])(?=[\w\-.~\\\/#@!$&+;=%]*\.)\w[\w\-.]*(?:\/[\w\-.]+)*\\
+++ windows_path_atom ++ "+";
+
+const windows_regex =
+    scheme_url_branch ++
+    "|" ++
+    windows_rooted_path_branch ++
+    "|" ++
+    windows_bare_relative_path_branch ++
+    "|" ++
+    rooted_or_relative_path_branch ++
+    "|" ++
+    bare_relative_path_branch;
+
+/// A backslash is only a path separator on Windows. Elsewhere it escapes.
+pub const regex = if (builtin.target.os.tag == .windows) windows_regex else default_regex;
+
 test "url regex" {
+    try testUrlRegex(default_regex);
+}
+
+test "url regex: windows keeps the default matches" {
+    try testUrlRegex(windows_regex);
+}
+
+fn testUrlRegex(pattern: []const u8) !void {
     const testing = std.testing;
 
     try oni.testing.ensureInit();
     var re = try oni.Regex.init(
-        regex,
+        pattern,
         .{},
         oni.Encoding.utf8,
         oni.Syntax.default,
@@ -513,5 +568,87 @@ test "url regex" {
             reg.deinit();
             return error.TestUnexpectedResult;
         } else |_| {}
+    }
+}
+
+test "url regex: windows paths" {
+    const testing = std.testing;
+
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(
+        windows_regex,
+        .{},
+        oni.Encoding.utf8,
+        oni.Syntax.default,
+        null,
+    );
+    defer re.deinit();
+
+    const Case = struct { input: []const u8, expect: ?[]const u8 };
+    const cases = [_]Case{
+        // Drives
+        .{ .input = "see C:\\folder\\file.txt now", .expect = "C:\\folder\\file.txt" },
+        .{ .input = "see C:/folder/file.txt now", .expect = "C:/folder/file.txt" },
+        .{ .input = "D:\\a/b\\c.txt", .expect = "D:\\a/b\\c.txt" },
+        .{ .input = "root C:\\", .expect = "C:\\" },
+        .{ .input = "C:\\x\\größe.txt", .expect = "C:\\x\\größe.txt" },
+        .{ .input = "C:\\Windows\\System32\\cmd.exe", .expect = "C:\\Windows\\System32\\cmd.exe" },
+        .{ .input = "C:\\\\json\\\\file.txt", .expect = "C:\\\\json\\\\file.txt" },
+        // Prompts
+        .{ .input = "PS C:\\Users\\a.b> dir", .expect = "C:\\Users\\a.b" },
+        .{ .input = "C:\\Program Files>dir", .expect = "C:\\Program Files" },
+        // Text around the path
+        .{ .input = "\"C:\\folder\\file.txt\"", .expect = "C:\\folder\\file.txt" },
+        .{ .input = "(C:\\folder\\file.txt)", .expect = "C:\\folder\\file.txt" },
+        .{ .input = "[C:\\folder\\file.txt]", .expect = "C:\\folder\\file.txt" },
+        .{ .input = "C:\\folder\\file.txt, more", .expect = "C:\\folder\\file.txt" },
+        .{ .input = "C:\\folder: not found", .expect = "C:\\folder" },
+        .{ .input = "C:\\folder\\file.txt was read", .expect = "C:\\folder\\file.txt" },
+        // Positions
+        .{ .input = "C:\\src\\main.zig:12:3: error", .expect = "C:\\src\\main.zig" },
+        .{ .input = "C:\\src\\main.cpp(12): error", .expect = "C:\\src\\main.cpp" },
+        .{ .input = "C:\\src\\main.cs(12,3): error", .expect = "C:\\src\\main.cs" },
+        // Spaces
+        .{ .input = "C:\\Program Files (x86)\\App\\read me.txt", .expect = "C:\\Program Files (x86)\\App\\read me.txt" },
+        .{ .input = "C:\\docs\\Report (1).docx", .expect = "C:\\docs\\Report (1).docx" },
+        .{ .input = "C:\\a.txt D:\\b.txt", .expect = "C:\\a.txt" },
+        .{ .input = "C:\\dir D:\\b.txt", .expect = "C:\\dir" },
+        .{ .input = "C:\\dir https://example.com", .expect = "C:\\dir" },
+        .{ .input = "C:\\dir && dir", .expect = "C:\\dir" },
+        .{ .input = "C:\\dir  <DIR>", .expect = "C:\\dir" },
+        // Shares
+        .{ .input = "in \\\\server\\share\\a.txt", .expect = "\\\\server\\share\\a.txt" },
+        .{ .input = "\\\\wsl$\\Ubuntu\\home", .expect = "\\\\wsl$\\Ubuntu\\home" },
+        // Relative
+        .{ .input = ".\\build.zig", .expect = ".\\build.zig" },
+        .{ .input = "..\\..\\a\\file.txt", .expect = "..\\..\\a\\file.txt" },
+        .{ .input = "./src\\file.txt", .expect = "./src\\file.txt" },
+        .{ .input = "~\\notes.md", .expect = "~\\notes.md" },
+        .{ .input = ".config\\ghostty\\config", .expect = ".config\\ghostty\\config" },
+        .{ .input = "modified: src\\config\\url.zig:4", .expect = "src\\config\\url.zig" },
+        .{ .input = "src/config\\url.zig", .expect = "src/config\\url.zig" },
+        // URLs
+        .{ .input = "file:///C:/a/b.txt", .expect = "file:///C:/a/b.txt" },
+        .{ .input = "https://example.com/C:/a", .expect = "https://example.com/C:/a" },
+        // Not paths
+        .{ .input = "DOMAIN\\user", .expect = null },
+        .{ .input = "a\\nb", .expect = null },
+        .{ .input = "$HOME\\src\\a.txt", .expect = null },
+        .{ .input = "%TEMP%\\src\\a.txt", .expect = null },
+        .{ .input = "C: 40% full", .expect = null },
+    };
+
+    for (cases) |case| {
+        errdefer std.debug.print("input: {s}\n", .{case.input});
+        var reg = re.search(case.input, .{}) catch |err| switch (err) {
+            error.Mismatch => {
+                try testing.expectEqual(null, case.expect);
+                continue;
+            },
+            else => return err,
+        };
+        defer reg.deinit();
+        const match = case.input[@intCast(reg.starts()[0])..@intCast(reg.ends()[0])];
+        try testing.expectEqualStrings(case.expect orelse "", match);
     }
 }

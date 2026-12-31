@@ -61,6 +61,7 @@ config, logs, crash reports, known issues), the "Windows" sections of
 | Handle at the top of a terminal (`drag-handle`) that drags it next to another one, to another window or to a new one, with undo | done | `SplitHandle.zig`, `undo.zig`, `Window.zig` |
 | Tabs show their shortcut and a button that ends the zoom of a split; a double click renames them. The labels for read-only and keys can be clicked, the one for keys can be dragged to the top | done | `TabBar.zig`, `Surface.zig` |
 | Links from terminal output: programs are blocked, links for other apps need a confirmation, for matched text too, not only OSC 8 | done | `links.zig`, `os/open.zig` |
+| Links: paths with backslashes, drives, shares and `~\` are recognized, not only paths with `/` | done; clicking not hand-tested | `config/url.zig` |
 | The tab bar, and the title bar with `window-theme = ghostty`, follow a background that a program sets (OSC 11) | done | `Window.zig`, `TabBar.zig` |
 | A click that moves the focus to another split is not sent to the program | done | `Surface.zig` |
 | Screen readers can read the terminal (UI Automation text) | done | `accessibility.zig` |
