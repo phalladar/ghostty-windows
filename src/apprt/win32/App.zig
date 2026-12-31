@@ -18,6 +18,7 @@ const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
 const dialogs = @import("dialogs.zig");
 const ipcpkg = @import("ipc.zig");
+const hotkeyspkg = @import("hotkeys.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -55,6 +56,7 @@ chrome: Window.Chrome = .{},
 com_initialized: bool = false,
 taskbar: taskbarpkg.State = .{},
 ipc: ipcpkg.Server = .{},
+hotkeys: hotkeyspkg.State = .{},
 
 pub fn init(
     self: *App,
@@ -119,6 +121,8 @@ pub fn init(
 
     self.ipc.init(self) catch |err| log.warn("ipc unavailable err={}", .{err});
     errdefer self.ipc.deinit(self);
+
+    errdefer hotkeyspkg.deinit(self);
 
     try core_app.updateConfig(self, &self.config);
 
@@ -239,6 +243,7 @@ pub fn terminate(self: *App) void {
     self.windows.deinit(self.core_app.alloc);
     taskbarpkg.deinit(self);
     self.ipc.deinit(self);
+    hotkeyspkg.deinit(self);
     if (self.msg_hwnd) |hwnd| {
         _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
         _ = c.DestroyWindow(hwnd);
@@ -303,6 +308,10 @@ fn messageWndProc(
         },
         WM_GHOSTTY_CLOSE_ALL => {
             if (self.confirmTerminate(L("Close All Windows?"))) self.destroyAllWindows();
+            return 0;
+        },
+        c.WM_HOTKEY => {
+            hotkeyspkg.pressed(self, wparam);
             return 0;
         },
         c.WM_TIMER => if (wparam == quit_timer_id) {
@@ -544,6 +553,7 @@ fn configChanged(self: *App, target: apprt.Target, config: *const Config) void {
     switch (target) {
         .app => {
             self.chrome = chrome;
+            hotkeyspkg.sync(self);
             for (self.windows.items) |window| {
                 window.applyChrome(chrome);
                 window.updateDimming();

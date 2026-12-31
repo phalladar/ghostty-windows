@@ -377,6 +377,7 @@ pub const VK_RCONTROL: UINT = 0xA3;
 pub const VK_LMENU: UINT = 0xA4;
 pub const VK_RMENU: UINT = 0xA5;
 
+pub const MAPVK_VSC_TO_VK_EX: UINT = 3;
 pub const MAPVK_VK_TO_VSC_EX: UINT = 4;
 pub const VK_PROCESSKEY: UINT = 0xE5;
 pub const VK_PACKET: UINT = 0xE7;
@@ -386,6 +387,15 @@ pub const GWLP_WNDPROC: c_int = -4;
 pub const KLF_NOTELLSHELL: UINT = 0x80;
 
 pub extern "user32" fn PeekMessageW(msg: *MSG, hwnd: ?HWND, min: UINT, max: UINT, remove: UINT) callconv(.winapi) BOOL;
+pub const WM_HOTKEY: UINT = 0x0312;
+pub const MOD_ALT: UINT = 0x0001;
+pub const MOD_CONTROL: UINT = 0x0002;
+pub const MOD_SHIFT: UINT = 0x0004;
+pub const MOD_WIN: UINT = 0x0008;
+pub const MOD_NOREPEAT: UINT = 0x4000;
+pub extern "user32" fn RegisterHotKey(hwnd: ?HWND, id: c_int, mods: UINT, vk: UINT) callconv(.winapi) BOOL;
+pub extern "user32" fn UnregisterHotKey(hwnd: ?HWND, id: c_int) callconv(.winapi) BOOL;
+pub extern "user32" fn VkKeyScanExW(ch: u16, hkl: ?HKL) callconv(.winapi) i16;
 pub extern "user32" fn GetMessageTime() callconv(.winapi) i32;
 pub extern "user32" fn GetKeyboardLayoutList(n: c_int, list: ?[*]?HKL) callconv(.winapi) c_int;
 pub extern "user32" fn LoadKeyboardLayoutW(id: LPCWSTR, flags: UINT) callconv(.winapi) ?HKL;

@@ -1188,7 +1188,10 @@ pub fn wndProc(
             return 0;
         },
 
-        c.WM_INPUTLANGCHANGE => log.debug("keyboard layout changed hkl=0x{x}", .{@as(usize, @bitCast(lparam))}),
+        c.WM_INPUTLANGCHANGE => {
+            log.debug("keyboard layout changed hkl=0x{x}", .{@as(usize, @bitCast(lparam))});
+            hotkeys.sync(self.app);
+        },
 
         c.WM_SYSCHAR => {
             if (self.sys_char_passthrough) return c.DefWindowProcW(hwnd, msg, wparam, lparam);

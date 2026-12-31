@@ -203,6 +203,61 @@ pub fn keyFromNative(native: u32) input.Key {
     };
 }
 
+pub const Hotkey = struct { mods: c.UINT, vk: c.UINT };
+
+/// The RegisterHotKey arguments for a keybind trigger.
+pub fn hotkey(trigger: input.Binding.Trigger, hkl: ?c.HKL) ?Hotkey {
+    const vk: c.UINT = switch (trigger.key) {
+        .physical => |k| vkFromKey(k, hkl),
+        .unicode => |cp| vk: {
+            if (cp > 0xFFFF) return null;
+            const scan = c.VkKeyScanExW(@intCast(cp), hkl);
+            if (scan == -1) return null;
+            break :vk @as(u16, @bitCast(scan)) & 0xFF;
+        },
+        .catch_all => return null,
+    };
+    if (vk == 0) return null;
+
+    var mods: c.UINT = 0;
+    if (trigger.mods.alt) mods |= c.MOD_ALT;
+    if (trigger.mods.ctrl) mods |= c.MOD_CONTROL;
+    if (trigger.mods.shift) mods |= c.MOD_SHIFT;
+    if (trigger.mods.super) mods |= c.MOD_WIN;
+    return .{ .mods = mods, .vk = vk };
+}
+
+fn vkFromKey(key: input.Key, hkl: ?c.HKL) c.UINT {
+    // The numpad scancodes map to the keys without Num Lock.
+    switch (key) {
+        .unidentified => return 0,
+        .numpad_0 => return 0x60,
+        .numpad_1 => return 0x61,
+        .numpad_2 => return 0x62,
+        .numpad_3 => return 0x63,
+        .numpad_4 => return 0x64,
+        .numpad_5 => return 0x65,
+        .numpad_6 => return 0x66,
+        .numpad_7 => return 0x67,
+        .numpad_8 => return 0x68,
+        .numpad_9 => return 0x69,
+        .numpad_decimal => return 0x6E,
+        .pause => return c.VK_PAUSE,
+        .num_lock => return c.VK_NUMLOCK,
+        .print_screen => return c.VK_SNAPSHOT,
+        else => {},
+    }
+    const native: u32 = switch (key) {
+        .intl_backslash => 0x56,
+        .intl_ro => 0x73,
+        .intl_yen => 0x7D,
+        else => for (input.keycodes.entries) |entry| {
+            if (entry.key == key and entry.native != 0) break entry.native;
+        } else return 0,
+    };
+    return c.MapVirtualKeyExW(native, c.MAPVK_VSC_TO_VK_EX, hkl);
+}
+
 fn modsFromState(state: *const [256]u8) input.Mods {
     const down = struct {
         fn f(s: *const [256]u8, vk: usize) bool {
@@ -453,6 +508,28 @@ test "us layout: ctrl+alt is not altgr, bindings see unshifted codepoint" {
         const ev = translateState(.release, 'A', 0xC01E0001, hkl, &state, &buf);
         try testing.expectEqual(@as(u21, 'a'), ev.unshifted_codepoint);
     }
+}
+
+test "us layout: hotkeys for global keybinds" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+
+    const layout = TestLayout.open("00000409") orelse return error.SkipZigTest;
+    defer layout.close();
+    const hkl = layout.hkl;
+
+    try testing.expectEqual(
+        Hotkey{ .mods = c.MOD_CONTROL, .vk = 0xC0 },
+        hotkey(.{ .key = .{ .unicode = '`' }, .mods = .{ .ctrl = true } }, hkl).?,
+    );
+    try testing.expectEqual(
+        Hotkey{ .mods = c.MOD_WIN | c.MOD_SHIFT, .vk = 'A' },
+        hotkey(.{ .key = .{ .physical = .key_a }, .mods = .{ .super = true, .shift = true } }, hkl).?,
+    );
+    try testing.expectEqual(@as(c.UINT, 0x25), hotkey(.{ .key = .{ .physical = .arrow_left } }, hkl).?.vk);
+    try testing.expectEqual(@as(c.UINT, 0x67), hotkey(.{ .key = .{ .physical = .numpad_7 } }, hkl).?.vk);
+    try testing.expectEqual(@as(c.UINT, 0x7B), hotkey(.{ .key = .{ .physical = .f12 } }, hkl).?.vk);
+    try testing.expect(hotkey(.{ .key = .catch_all }, hkl) == null);
 }
 
 test "us-international dead keys" {
