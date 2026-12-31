@@ -278,11 +278,11 @@ pub fn notify(surface: *Surface, title: []const u8, body: []const u8) void {
 pub fn dismiss(surface: *Surface) void {
     const app = surface.app;
     if (app.taskbar.notified != surface) return;
-    if (app.taskbar.hidden) if (app.msg_hwnd) |hwnd| {
-        // The icon stays, and an empty text removes the notification.
+    if (app.msg_hwnd) |hwnd| {
+        // An empty text removes the notification. Removing the icon doesn't.
         var data: NOTIFYICONDATAW = .{ .hWnd = hwnd, .uID = tray_icon_id, .uFlags = NIF_INFO };
         _ = Shell_NotifyIconW(NIM_MODIFY, &data);
-    };
+    }
     balloonDone(app);
 }
 
@@ -301,6 +301,8 @@ pub fn handleMessage(app: *App, msg: c.UINT, wparam: c.WPARAM, lparam: c.LPARAM)
     switch (msg) {
         c.WM_TIMER => {
             if (wparam != balloon_timer_id) return false;
+            // Take it off the screen if its terminal has the focus.
+            if (app.taskbar.notified) |surface| if (surface.hasFocus()) dismiss(surface);
             balloonDone(app);
             return true;
         },
