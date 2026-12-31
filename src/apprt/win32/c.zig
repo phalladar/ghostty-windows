@@ -514,3 +514,26 @@ pub extern "user32" fn DeferWindowPos(hdwp: HDWP, hwnd: HWND, after: ?HWND, x: c
 pub extern "user32" fn EndDeferWindowPos(hdwp: HDWP) callconv(.winapi) BOOL;
 pub extern "user32" fn GetCursorPos(pt: *POINT) callconv(.winapi) BOOL;
 pub extern "user32" fn ScreenToClient(hwnd: HWND, pt: *POINT) callconv(.winapi) BOOL;
+
+pub const WS_EX_LAYERED: DWORD = 0x00080000;
+pub const WS_EX_NOACTIVATE: DWORD = 0x08000000;
+pub const LWA_ALPHA: DWORD = 0x00000002;
+pub const HWND_BOTTOM: HWND = @ptrFromInt(1);
+pub const WM_NCHITTEST: UINT = 0x0084;
+pub const HTTRANSPARENT: LRESULT = -1;
+pub const DT_CALCRECT: UINT = 0x00000400;
+pub extern "user32" fn SetLayeredWindowAttributes(hwnd: HWND, key: COLORREF, alpha: u8, flags: DWORD) callconv(.winapi) BOOL;
+pub extern "user32" fn GetDC(hwnd: ?HWND) callconv(.winapi) ?HDC;
+pub extern "user32" fn ReleaseDC(hwnd: ?HWND, hdc: HDC) callconv(.winapi) c_int;
+
+pub const MF_STRING: UINT = 0x00000000;
+pub const MF_CHECKED: UINT = 0x00000008;
+pub const MF_SEPARATOR: UINT = 0x00000800;
+pub const TPM_RIGHTBUTTON: UINT = 0x0002;
+pub const TPM_RETURNCMD: UINT = 0x0100;
+pub extern "user32" fn CreatePopupMenu() callconv(.winapi) ?HMENU;
+pub extern "user32" fn AppendMenuW(menu: HMENU, flags: UINT, id: UINT_PTR, item: ?LPCWSTR) callconv(.winapi) BOOL;
+pub extern "user32" fn TrackPopupMenu(menu: HMENU, flags: UINT, x: c_int, y: c_int, reserved: c_int, hwnd: HWND, rect: ?*const RECT) callconv(.winapi) c_int;
+pub extern "user32" fn DestroyMenu(menu: HMENU) callconv(.winapi) BOOL;
+pub extern "user32" fn IsWindowArranged(hwnd: HWND) callconv(.winapi) BOOL;
+pub extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;

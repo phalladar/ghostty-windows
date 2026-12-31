@@ -10,6 +10,8 @@ const c = @import("c.zig");
 const Window = @import("Window.zig");
 const Surface = @import("Surface.zig");
 const TabBar = @import("TabBar.zig");
+const Overlay = @import("Overlay.zig");
+const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
 const dialogs = @import("dialogs.zig");
 const ipcpkg = @import("ipc.zig");
@@ -21,6 +23,7 @@ pub const message_class_name = L("GhosttyMessage");
 pub const window_class_name = L("GhosttyWindow");
 pub const surface_class_name = L("GhosttySurface");
 pub const tab_bar_class_name = L("GhosttyTabBar");
+pub const overlay_class_name = L("GhosttyOverlay");
 
 const WM_GHOSTTY_TICK = c.WM_APP + 1;
 const WM_GHOSTTY_COLOR_SCHEME = c.WM_APP + 2;
@@ -152,9 +155,19 @@ fn registerClasses(instance: ?c.HINSTANCE) !void {
         .lpszClassName = tab_bar_class_name,
     };
     if (c.RegisterClassExW(&tab_bar_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(tab_bar_class_name, instance);
+
+    const overlay_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = Overlay.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = overlay_class_name,
+    };
+    if (c.RegisterClassExW(&overlay_wc) == 0) return error.RegisterClassFailed;
 }
 
 fn unregisterClasses(instance: ?c.HINSTANCE) void {
+    _ = c.UnregisterClassW(overlay_class_name, instance);
     _ = c.UnregisterClassW(tab_bar_class_name, instance);
     _ = c.UnregisterClassW(surface_class_name, instance);
     _ = c.UnregisterClassW(window_class_name, instance);
@@ -448,7 +461,10 @@ fn configChanged(self: *App, target: apprt.Target, config: *const Config) void {
     switch (target) {
         .app => {
             self.chrome = chrome;
-            for (self.windows.items) |window| window.applyChrome(chrome);
+            for (self.windows.items) |window| {
+                window.applyChrome(chrome);
+                window.updateDimming();
+            }
         },
         .surface => |core_surface| core_surface.rt_surface.window.applyChrome(chrome),
     }
@@ -610,7 +626,49 @@ pub fn performAction(
             surface.setMouseVisibility(value == .visible);
         },
 
-        .mouse_over_link => {},
+        .mouse_over_link => {
+            const surface = targetSurface(target) orelse return false;
+            surface.setLinkPreview(value.url);
+        },
+
+        .resize_window => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.window.resizeSurface(surface, value);
+        },
+
+        .reset_window_size => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.window.resetSize();
+        },
+
+        .copy_title_to_clipboard => {
+            const surface = targetSurface(target) orelse return false;
+            const title = surface.getEffectiveTitle() orelse return false;
+            if (title.len == 0) return false;
+            clipboard.writeText(self.core_app.alloc, surface.hwnd, title) catch |err| {
+                log.warn("error copying title err={}", .{err});
+                return false;
+            };
+        },
+
+        .readonly => {
+            const surface = targetSurface(target) orelse return false;
+            surface.setReadonly(value == .on);
+        },
+
+        .key_sequence => {
+            const surface = targetSurface(target) orelse return false;
+            surface.keySequence(value) catch |err| {
+                log.warn("error showing key sequence err={}", .{err});
+            };
+        },
+
+        .key_table => {
+            const surface = targetSurface(target) orelse return false;
+            surface.keyTable(value) catch |err| {
+                log.warn("error showing key table err={}", .{err});
+            };
+        },
 
         .progress_report => {
             const surface = targetSurface(target) orelse return false;
@@ -635,9 +693,6 @@ pub fn performAction(
         .renderer_health,
         .pwd,
         .selection_changed,
-        .readonly,
-        .key_sequence,
-        .key_table,
         .secure_input,
         => log.debug("ignored action={t}", .{action}),
 

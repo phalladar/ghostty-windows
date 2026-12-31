@@ -35,6 +35,8 @@ size_limit: apprt.action.SizeLimit = .{
     .max_height = 0,
 },
 title_override: ?[:0]const u8 = null,
+/// Size from window-width/window-height, in unscaled client pixels.
+initial_size: ?apprt.action.InitialSize = null,
 bell_ringing: bool = false,
 fullscreen_saved: ?FullscreenSaved = null,
 
@@ -470,6 +472,7 @@ pub fn surfaceFocused(self: *Window, surface: *Surface) void {
     const tab = &self.tabs.items[index];
     if (tab.focused == surface) return;
     tab.focused = surface;
+    self.updateDimming();
     self.tab_bar.invalidate();
     if (index == self.active) self.refreshTitle();
 }
@@ -819,20 +822,97 @@ pub fn setSizeLimit(self: *Window, limit: apprt.action.SizeLimit) void {
 pub fn setInitialSize(self: *Window, width: u32, height: u32) void {
     const hwnd = self.hwnd orelse return;
     if (c.IsWindowVisible(hwnd).toBool()) return;
-    const scale = @as(f32, @floatFromInt(c.GetDpiForWindow(hwnd))) / 96.0;
-    const client_w: i32 = @intFromFloat(@ceil(@as(f32, @floatFromInt(width)) * scale));
-    const client_h: i32 = @intFromFloat(@ceil(@as(f32, @floatFromInt(height)) * scale));
-    var rect: c.RECT = .{ .right = client_w, .bottom = client_h + self.tabBarHeight() };
-    _ = c.AdjustWindowRectExForDpi(&rect, style, .FALSE, ex_style, c.GetDpiForWindow(hwnd));
+    self.initial_size = .{ .width = width, .height = height };
+    const size = self.initialOuterSize(hwnd, width, height);
     _ = c.SetWindowPos(
         hwnd,
         null,
         0,
         0,
-        rect.right - rect.left,
-        rect.bottom - rect.top,
+        size.x,
+        size.y,
         c.SWP_NOMOVE | c.SWP_NOZORDER | c.SWP_NOACTIVATE,
     );
+}
+
+fn initialOuterSize(self: *const Window, hwnd: c.HWND, width: u32, height: u32) c.POINT {
+    const scale = @as(f32, @floatFromInt(c.GetDpiForWindow(hwnd))) / 96.0;
+    const client_w: i32 = @intFromFloat(@ceil(@as(f32, @floatFromInt(width)) * scale));
+    const client_h: i32 = @intFromFloat(@ceil(@as(f32, @floatFromInt(height)) * scale));
+    return outerSize(hwnd, @intCast(@max(0, client_w)), @intCast(@max(0, client_h + self.tabBarHeight())));
+}
+
+/// The size of a window with the default grid, used when the configuration
+/// doesn't set one.
+fn gridOuterSize(self: *const Window, hwnd: c.HWND, surface: *Surface) c.POINT {
+    const config = &self.app.config;
+    const cell = surface.core_surface.size.cell;
+    const px_per_pt_x = surface.content_scale.x * 96.0 / 72.0;
+    const px_per_pt_y = surface.content_scale.y * 96.0 / 72.0;
+    const pad_x = config.@"window-padding-x";
+    const pad_y = config.@"window-padding-y";
+    const pad_w: u32 = @intFromFloat(@floor(@as(f32, @floatFromInt(pad_x.top_left)) * px_per_pt_x) +
+        @floor(@as(f32, @floatFromInt(pad_x.bottom_right)) * px_per_pt_x));
+    const pad_h: u32 = @intFromFloat(@floor(@as(f32, @floatFromInt(pad_y.top_left)) * px_per_pt_y) +
+        @floor(@as(f32, @floatFromInt(pad_y.bottom_right)) * px_per_pt_y));
+    const bar_h: u32 = @intCast(self.tabBarHeight());
+    return outerSize(hwnd, default_columns * cell.width + pad_w, default_rows * cell.height + pad_h + bar_h);
+}
+
+/// True if the window manager or fullscreen controls our size.
+fn sizeLocked(self: *const Window, hwnd: c.HWND) bool {
+    return self.fullscreen_saved != null or
+        c.IsZoomed(hwnd).toBool() or
+        c.IsIconic(hwnd).toBool() or
+        c.IsWindowArranged(hwnd).toBool();
+}
+
+/// Resize keeping the top-left corner, clamped to the monitor's work area.
+fn applyOuterSize(hwnd: c.HWND, width: i32, height: i32) void {
+    const monitor = c.MonitorFromWindow(hwnd, c.MONITOR_DEFAULTTONEAREST) orelse return;
+    var info: c.MONITORINFO = .{};
+    if (!c.GetMonitorInfoW(monitor, &info).toBool()) return;
+    var rect: c.RECT = .{};
+    if (!c.GetWindowRect(hwnd, &rect).toBool()) return;
+    const work = info.rcWork;
+    const w = @min(width, work.right - work.left);
+    const h = @min(height, work.bottom - work.top);
+    const x = @max(work.left, @min(rect.left, work.right - w));
+    const y = @max(work.top, @min(rect.top, work.bottom - h));
+    _ = c.SetWindowPos(hwnd, null, x, y, w, h, c.SWP_NOZORDER | c.SWP_NOACTIVATE);
+}
+
+pub fn resetSize(self: *Window) bool {
+    const hwnd = self.hwnd orelse return false;
+    if (self.fullscreen_saved != null) return false;
+    const surface = self.activeSurface() orelse return false;
+    if (c.IsZoomed(hwnd).toBool()) _ = c.ShowWindow(hwnd, c.SW_RESTORE);
+    const size = if (self.initial_size) |v|
+        self.initialOuterSize(hwnd, v.width, v.height)
+    else
+        self.gridOuterSize(hwnd, surface);
+    applyOuterSize(hwnd, size.x, size.y);
+    return true;
+}
+
+/// Handle CSI 8 t. A zero dimension keeps the current size. Only done when
+/// the surface is the only terminal in the window.
+pub fn resizeSurface(self: *Window, surface: *Surface, size: apprt.action.ResizeWindow) bool {
+    const hwnd = self.hwnd orelse return false;
+    if (self.sizeLocked(hwnd)) return false;
+    if (self.tabs.items.len != 1 or self.tabs.items[0].tree.isSplit()) return false;
+    var rect: c.RECT = .{};
+    if (!c.GetWindowRect(hwnd, &rect).toBool()) return false;
+    const dw = resizeDelta(size.width, surface.content_scale.x, surface.size.width);
+    const dh = resizeDelta(size.height, surface.content_scale.y, surface.size.height);
+    applyOuterSize(hwnd, rect.right - rect.left + dw, rect.bottom - rect.top + dh);
+    return true;
+}
+
+fn resizeDelta(requested: u32, scale: f32, current: u32) i32 {
+    if (requested == 0) return 0;
+    const px = @round(@as(f32, @floatFromInt(requested)) * scale);
+    return @intFromFloat(std.math.clamp(px - @as(f32, @floatFromInt(current)), -32768, 32767));
 }
 
 fn place(self: *Window, prev: ?*Window) void {
@@ -846,17 +926,7 @@ fn place(self: *Window, prev: ?*Window) void {
     var w = rect.right - rect.left;
     var h = rect.bottom - rect.top;
     if (config.@"window-width" == 0 or config.@"window-height" == 0) {
-        const cell = surface.core_surface.size.cell;
-        const px_per_pt_x = surface.content_scale.x * 96.0 / 72.0;
-        const px_per_pt_y = surface.content_scale.y * 96.0 / 72.0;
-        const pad_x = config.@"window-padding-x";
-        const pad_y = config.@"window-padding-y";
-        const pad_w: u32 = @intFromFloat(@floor(@as(f32, @floatFromInt(pad_x.top_left)) * px_per_pt_x) +
-            @floor(@as(f32, @floatFromInt(pad_x.bottom_right)) * px_per_pt_x));
-        const pad_h: u32 = @intFromFloat(@floor(@as(f32, @floatFromInt(pad_y.top_left)) * px_per_pt_y) +
-            @floor(@as(f32, @floatFromInt(pad_y.bottom_right)) * px_per_pt_y));
-        const bar_h: u32 = @intCast(self.tabBarHeight());
-        const size = outerSize(hwnd, default_columns * cell.width + pad_w, default_rows * cell.height + pad_h + bar_h);
+        const size = self.gridOuterSize(hwnd, surface);
         w = size.x;
         h = size.y;
     }
@@ -943,7 +1013,17 @@ fn layoutSplits(self: *Window, content: c.RECT) void {
         const shown = if (surface.hwnd) |h| isShown(h) else false;
         surface.setVisible(shown and !minimized);
     }
+    self.updateDimming();
     _ = c.InvalidateRect(hwnd, &content, .FALSE);
+}
+
+/// Dim every split except the focused one of each tab.
+pub fn updateDimming(self: *Window) void {
+    for (self.tabs.items) |*tab| {
+        const split = tab.tree.isSplit() and tab.tree.zoomed == null;
+        var it = tab.tree.iterator();
+        while (it.next()) |entry| entry.view.setDimmed(split and entry.view != tab.focused);
+    }
 }
 
 fn placeTab(
