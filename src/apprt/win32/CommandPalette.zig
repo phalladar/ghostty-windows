@@ -242,12 +242,10 @@ fn supported(action: input.Binding.Action) bool {
     return switch (action) {
         .check_for_updates,
         .inspector,
-        .redo,
         .show_gtk_inspector,
         .show_on_screen_keyboard,
         .toggle_secure_input,
         .toggle_tab_overview,
-        .undo,
         => false,
         else => true,
     };

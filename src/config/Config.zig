@@ -2722,7 +2722,7 @@ keybind: Keybinds = .{},
 /// `1h1h` is equivalent to `2h`. This is confusing and should be avoided.
 /// A future update may disallow this.
 ///
-/// This configuration is only supported on macOS. Linux doesn't
+/// This configuration is only supported on macOS and Windows. Linux doesn't
 /// support undo operations at all so this configuration has no
 /// effect.
 ///
@@ -7219,6 +7219,19 @@ pub const Keybinds = struct {
                 alloc,
                 .{ .key = .{ .physical = .arrow_right }, .mods = .{ .alt = true, .shift = true } },
                 .{ .resize_split = .{ .right, 10 } },
+                .{ .performable = true },
+            );
+            // Without the shift key these belong to the shell.
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .unicode = 'z' }, .mods = .{ .ctrl = true, .shift = true } },
+                .{ .undo = {} },
+                .{ .performable = true },
+            );
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .unicode = 'y' }, .mods = .{ .ctrl = true, .shift = true } },
+                .{ .redo = {} },
                 .{ .performable = true },
             );
         } else {

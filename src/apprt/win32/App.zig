@@ -20,6 +20,7 @@ const dialogs = @import("dialogs.zig");
 const ipcpkg = @import("ipc.zig");
 const hotkeyspkg = @import("hotkeys.zig");
 const quickpkg = @import("quick.zig");
+const undopkg = @import("undo.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -59,6 +60,7 @@ taskbar: taskbarpkg.State = .{},
 ipc: ipcpkg.Server = .{},
 hotkeys: hotkeyspkg.State = .{},
 quick: quickpkg.State = .{},
+undo: undopkg.State = .{},
 
 pub fn init(
     self: *App,
@@ -128,7 +130,7 @@ pub fn init(
 
     try core_app.updateConfig(self, &self.config);
 
-    if (self.config.@"initial-window") _ = try Window.create(self);
+    if (self.config.@"initial-window") _ = try Window.createInitial(self);
     if (!self.config._diagnostics.empty()) self.postToSelf(WM_GHOSTTY_CONFIG_ERRORS);
 }
 
@@ -240,6 +242,7 @@ pub fn run(self: *App) !void {
 
 pub fn terminate(self: *App) void {
     self.quitting = true;
+    undopkg.deinit(self);
     self.destroyAllWindows();
     if (self.quick.window) |window| window.destroy();
     self.disarmQuitTimer();
@@ -317,7 +320,10 @@ fn messageWndProc(
             hotkeyspkg.pressed(self, wparam);
             return 0;
         },
-        c.WM_TIMER => if (wparam == quit_timer_id) {
+        c.WM_TIMER => if (wparam == undopkg.timer_id) {
+            undopkg.expire(self);
+            return 0;
+        } else if (wparam == quit_timer_id) {
             log.debug("quit timer expired", .{});
             self.disarmQuitTimer();
             self.quit();
@@ -334,6 +340,7 @@ pub fn quit(self: *App) void {
     self.quitting = true;
     log.debug("quitting", .{});
     self.disarmQuitTimer();
+    undopkg.deinit(self);
     self.destroyAllWindows();
     if (self.quick.window) |window| window.destroy();
     c.PostQuitMessage(0);
@@ -405,6 +412,7 @@ pub fn addWindow(self: *App, window: *Window) !void {
 
 pub fn removeWindow(self: *App, window: *Window) void {
     if (self.last_active == window) self.last_active = null;
+    undopkg.forgetWindow(self, window.id);
     if (self.quick.window == window) {
         self.quick.window = null;
         self.quick.visible = false;
@@ -600,6 +608,9 @@ pub fn performAction(
             },
         },
 
+        .undo => return undopkg.perform(self, .undo),
+        .redo => return undopkg.perform(self, .redo),
+
         .close_tab => {
             const surface = targetSurface(target) orelse return false;
             surface.window.closeTabs(surface, value);
@@ -677,6 +688,7 @@ pub fn performAction(
 
         .present_terminal => {
             const surface = targetSurface(target) orelse return false;
+            if (surface.window.parking) return false;
             if (surface.window.quick) {
                 quickpkg.show(self);
             } else if (surface.window.hwnd) |hwnd| presentWindow(hwnd);

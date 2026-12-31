@@ -13,6 +13,7 @@ const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
 const dialogs = @import("dialogs.zig");
 const quickpkg = @import("quick.zig");
+const undopkg = @import("undo.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -26,6 +27,8 @@ const cascade_step = 32;
 const WM_GHOSTTY_QUICK_BLUR = c.WM_APP + 0x61;
 
 app: *App,
+/// Identifies the window in undo operations.
+id: u64,
 hwnd: ?c.HWND = null,
 tabs: std.ArrayList(Tab) = .empty,
 active: usize = 0,
@@ -49,12 +52,25 @@ blurred: bool = false,
 fullscreen_saved: ?FullscreenSaved = null,
 /// Whether this is the quick terminal, which has a single tab.
 quick: bool = false,
+/// Whether this is the hidden window that holds closed terminals for an undo.
+/// It never has tabs.
+parking: bool = false,
 
-const Tab = struct {
+pub const Tab = struct {
+    /// Identifies the tab in undo operations.
+    id: u64,
     tree: SplitView.Tree,
     focused: *Surface,
     title_override: ?[:0]const u8 = null,
 };
+
+/// What a closed window needs besides its tabs to be opened again.
+pub const Shell = struct {
+    placement: c.WINDOWPLACEMENT,
+    size_limit: apprt.action.SizeLimit,
+};
+
+const Kind = enum { normal, quick, parking };
 
 const FullscreenSaved = struct {
     style: c.LONG_PTR,
@@ -96,8 +112,15 @@ pub const Chrome = struct {
 };
 
 pub fn create(app: *App) !*Window {
+    const self = try createInitial(app);
+    undopkg.register(app, .{ .discard_window = self.id });
+    return self;
+}
+
+/// The window opened at startup, which can't be undone.
+pub fn createInitial(app: *App) !*Window {
     const prev = app.activeWindow();
-    const self = try createHost(app, false);
+    const self = try createHost(app, .normal);
     const hwnd = self.hwnd.?;
     errdefer _ = c.DestroyWindow(hwnd);
 
@@ -115,13 +138,23 @@ pub fn create(app: *App) !*Window {
 
 /// The quick terminal's window, hidden and without a tab.
 pub fn createQuick(app: *App) !*Window {
-    return createHost(app, true);
+    return createHost(app, .quick);
 }
 
-fn createHost(app: *App, quick: bool) !*Window {
+pub fn createParking(app: *App) !*Window {
+    return createHost(app, .parking);
+}
+
+fn createHost(app: *App, kind: Kind) !*Window {
     const alloc = app.core_app.alloc;
+    const quick = kind == .quick;
     const self = try alloc.create(Window);
-    self.* = .{ .app = app, .quick = quick };
+    self.* = .{
+        .app = app,
+        .id = undopkg.nextId(app),
+        .quick = quick,
+        .parking = kind == .parking,
+    };
 
     const hwnd = c.CreateWindowExW(
         if (quick) c.WS_EX_TOPMOST | c.WS_EX_TOOLWINDOW else ex_style,
@@ -147,7 +180,7 @@ fn createHost(app: *App, quick: bool) !*Window {
     // CreateWindowEx always adds the caption, so remove it afterwards.
     if (app.config.@"window-decoration" == .none) self.toggleDecorations();
 
-    if (!quick) try app.addWindow(self);
+    if (kind == .normal) try app.addWindow(self);
     try self.tab_bar.create(hwnd, app.instance);
     return self;
 }
@@ -160,16 +193,14 @@ pub fn destroy(self: *Window) void {
 fn destroyTabs(self: *Window) void {
     self.cancelDrag();
     self.split_view.clear();
-    while (self.tabs.pop()) |tab| self.destroyTab(tab);
+    while (self.tabs.pop()) |tab| freeTab(self.app.core_app.alloc, tab);
     self.active = 0;
 }
 
-fn destroyTab(self: *Window, tab: Tab) void {
-    const alloc = self.app.core_app.alloc;
+/// The surfaces are destroyed unless an undo operation still holds them.
+pub fn freeTab(alloc: std.mem.Allocator, tab: Tab) void {
     var tree = tab.tree;
     if (tab.title_override) |v| alloc.free(v);
-    var it = tree.iterator();
-    while (it.next()) |entry| entry.view.destroy();
     tree.deinit();
 }
 
@@ -193,6 +224,11 @@ pub fn tabIndex(self: *const Window, surface: *const Surface) ?usize {
     for (self.tabs.items, 0..) |*tab, i| {
         if (tab.tree.locate(surface) != null) return i;
     }
+    return null;
+}
+
+pub fn tabById(self: *const Window, id: u64) ?usize {
+    for (self.tabs.items, 0..) |*tab, i| if (tab.id == id) return i;
     return null;
 }
 
@@ -232,9 +268,12 @@ pub fn newTab(self: *Window, parent: ?*CoreSurface) void {
         L("Tabs aren't supported in the Quick Terminal."),
     );
     const p = parent orelse if (self.activeSurface()) |s| s.core() else null;
-    _ = self.addTab(p, .tab) catch |err| {
+    const surface = self.addTab(p, .tab) catch |err| {
         log.warn("error creating tab err={}", .{err});
+        return;
     };
+    const index = self.tabIndex(surface) orelse return;
+    undopkg.register(self.app, .{ .discard_tab = self.tabs.items[index].id });
 }
 
 pub fn addTab(
@@ -251,9 +290,15 @@ pub fn addTab(
     };
     const prev = self.activeSurface();
     const surface = try Surface.create(self, self.contentRect(count + 1), context, parent);
-    errdefer surface.destroy();
+    errdefer surface.unref();
     const tree = try SplitView.Tree.init(alloc, surface);
-    self.tabs.insertAssumeCapacity(index, .{ .tree = tree, .focused = surface });
+    self.tabs.insertAssumeCapacity(index, .{
+        .id = undopkg.nextId(self.app),
+        .tree = tree,
+        .focused = surface,
+    });
+    // The tree holds it now.
+    surface.unref();
     self.activate(index, prev);
     return surface;
 }
@@ -381,7 +426,7 @@ fn spawnWindow(self: *Window, index: usize, drop: ?c.POINT, grab: i32, live: boo
     _ = c.AdjustWindowRectExForDpi(&frame, currentStyle(hwnd), .FALSE, ex_style, dpi);
 
     const content = self.contentRect(self.tabs.items.len);
-    const target = createHost(self.app, false) catch |err| {
+    const target = createHost(self.app, .normal) catch |err| {
         log.warn("error creating window for tab err={}", .{err});
         return null;
     };
@@ -450,25 +495,147 @@ fn presentActive(self: *Window, timeout_ms: u32) void {
     }
 }
 
+/// Move the surfaces of a tree into this window.
+fn adopt(self: *Window, tree: *const SplitView.Tree) void {
+    const hwnd = self.hwnd orelse return;
+    const dpi = c.GetDpiForWindow(hwnd);
+    const scale = @as(f32, @floatFromInt(dpi)) / 96.0;
+    var it = tree.iterator();
+    while (it.next()) |entry| {
+        const surface = entry.view;
+        if (surface.window == self) continue;
+        surface.window = self;
+        if (surface.hwnd) |h| _ = c.SetParent(h, hwnd);
+        if (surface.content_scale.x != scale) surface.dpiChanged(dpi);
+        surface.refresh();
+    }
+}
+
+/// Hide the surfaces of a closed tree that `keep` doesn't have, and move them
+/// out of this window so that they outlive it.
+fn park(self: *Window, tree: *const SplitView.Tree, keep: ?*const SplitView.Tree) void {
+    const parking = self.app.undo.parking orelse return;
+    const parking_hwnd = parking.hwnd orelse return;
+    var it = tree.iterator();
+    while (it.next()) |entry| {
+        const surface = entry.view;
+        if (keep) |k| if (k.locate(surface) != null) continue;
+        surface.window = parking;
+        const h = surface.hwnd orelse continue;
+        _ = c.ShowWindow(h, c.SW_HIDE);
+        surface.setVisible(false);
+        _ = c.SetParent(h, parking_hwnd);
+    }
+}
+
+/// Keep the tree a tab had before a change, so that the change can be undone.
+fn retireTree(self: *Window, tab_id: u64, old: SplitView.Tree, focused: *Surface) void {
+    var tree = old;
+    const index = self.tabById(tab_id) orelse return tree.deinit();
+    if (!undopkg.enabled(self.app)) return tree.deinit();
+    self.park(&tree, &self.tabs.items[index].tree);
+    undopkg.register(self.app, .{ .tree = .{ .tab = tab_id, .tree = tree, .focused = focused } });
+}
+
+/// Replace the tree of a tab for undo and redo. Returns what it had.
+pub fn swapTree(
+    self: *Window,
+    index: usize,
+    tree: SplitView.Tree,
+    focused: *Surface,
+) struct { tree: SplitView.Tree, focused: *Surface } {
+    self.cancelDrag();
+    const tab = &self.tabs.items[index];
+    const old = tab.tree;
+    const old_focused = tab.focused;
+    const focus = index == self.active and self.shouldFocus(old_focused);
+    self.adopt(&tree);
+    tab.tree = tree;
+    tab.focused = focused;
+    self.layout();
+    if (focus) self.focusActive();
+    self.park(&old, &tree);
+    self.tab_bar.invalidate();
+    self.refreshTitle();
+    self.selectTab(index);
+    return .{ .tree = old, .focused = old_focused };
+}
+
+/// Add a closed tab again. Returns its new id.
+pub fn insertTab(self: *Window, tab: Tab, at: usize, select: bool) !u64 {
+    try self.tabs.ensureUnusedCapacity(self.app.core_app.alloc, 1);
+    var new = tab;
+    new.id = undopkg.nextId(self.app);
+    const prev = self.activeSurface();
+    self.adopt(&new.tree);
+    const pos = @min(at, self.tabs.items.len);
+    self.tabs.insertAssumeCapacity(pos, new);
+    if (select) {
+        self.activate(pos, prev);
+    } else {
+        if (pos <= self.active) self.active += 1;
+        self.layout();
+        self.tab_bar.invalidate();
+        self.refreshTitle();
+    }
+    return new.id;
+}
+
+/// Open a closed window again. Takes the tabs only if it succeeds.
+pub fn restore(app: *App, tabs: []const Tab, active: usize, saved: Shell) !*Window {
+    const self = try createHost(app, .normal);
+    const hwnd = self.hwnd.?;
+    errdefer _ = c.DestroyWindow(hwnd);
+    try self.tabs.ensureTotalCapacity(app.core_app.alloc, tabs.len);
+
+    const on: c.BOOL = .TRUE;
+    _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_CLOAK, &on, @sizeOf(c.BOOL));
+    self.size_limit = saved.size_limit;
+    self.applyChrome(app.chrome);
+    for (tabs) |tab| {
+        var new = tab;
+        new.id = undopkg.nextId(app);
+        self.adopt(&new.tree);
+        self.tabs.appendAssumeCapacity(new);
+    }
+    self.active = @min(active, tabs.len -| 1);
+    _ = c.SetWindowPlacement(hwnd, &saved.placement);
+    self.layout();
+    self.tab_bar.invalidate();
+    self.refreshTitle();
+    _ = c.UpdateWindow(hwnd);
+    self.presentActive(reveal_timeout_ms);
+    const off: c.BOOL = .FALSE;
+    _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_CLOAK, &off, @sizeOf(c.BOOL));
+    return self;
+}
+
+pub fn bringForward(self: *Window) void {
+    const hwnd = self.hwnd orelse return;
+    if (c.IsIconic(hwnd).toBool()) _ = c.ShowWindow(hwnd, c.SW_RESTORE);
+    _ = c.SetForegroundWindow(hwnd);
+}
+
+fn shell(self: *const Window) Shell {
+    var placement: c.WINDOWPLACEMENT = .{};
+    if (self.fullscreen_saved) |saved| {
+        placement = saved.placement;
+    } else if (self.hwnd) |hwnd| {
+        _ = c.GetWindowPlacement(hwnd, &placement);
+    }
+    if (placement.showCmd != c.SW_MAXIMIZE) placement.showCmd = c.SW_SHOWNORMAL;
+    return .{ .placement = placement, .size_limit = self.size_limit };
+}
+
 pub fn transferTab(self: *Window, index: usize, target: *Window, at: usize) bool {
-    const target_hwnd = target.hwnd orelse return false;
+    if (target.hwnd == null) return false;
     if (index >= self.tabs.items.len) return false;
     target.tabs.ensureUnusedCapacity(self.app.core_app.alloc, 1) catch return false;
     self.cancelDrag();
     target.cancelDrag();
     const tab = self.tabs.orderedRemove(index);
 
-    const dpi = c.GetDpiForWindow(target_hwnd);
-    const scale = @as(f32, @floatFromInt(dpi)) / 96.0;
-    var tree = tab.tree;
-    var it = tree.iterator();
-    while (it.next()) |entry| {
-        const surface = entry.view;
-        surface.window = target;
-        if (surface.hwnd) |h| _ = c.SetParent(h, target_hwnd);
-        if (surface.content_scale.x != scale) surface.dpiChanged(dpi);
-        surface.refresh();
-    }
+    target.adopt(&tab.tree);
     const prev = target.activeSurface();
     const pos = @min(at, target.tabs.items.len);
     target.tabs.insertAssumeCapacity(pos, tab);
@@ -525,7 +692,12 @@ pub fn surfaceFocused(self: *Window, surface: *Surface) void {
     if (index == self.active) self.refreshTitle();
 }
 
-fn tabNeedsConfirm(self: *Window, index: usize) bool {
+pub fn needsConfirm(self: *Window) bool {
+    for (0..self.tabs.items.len) |i| if (self.tabNeedsConfirm(i)) return true;
+    return false;
+}
+
+pub fn tabNeedsConfirm(self: *Window, index: usize) bool {
     var it = self.tabs.items[index].tree.iterator();
     while (it.next()) |entry| {
         if (entry.view.core().needsConfirmQuit()) return true;
@@ -535,10 +707,9 @@ fn tabNeedsConfirm(self: *Window, index: usize) bool {
 
 pub fn closeTabAt(self: *Window, index: usize) void {
     if (index >= self.tabs.items.len) return;
-    const surface = self.tabs.items[index].focused;
+    const id = self.tabs.items[index].id;
     if (self.tabNeedsConfirm(index) and !dialogs.confirmClose(self.hwnd, .tab)) return;
-    const i = self.tabIndex(surface) orelse return;
-    self.removeTab(i);
+    self.closeTabIds(&.{id});
 }
 
 pub fn closeTabs(self: *Window, surface: *Surface, mode: apprt.action.CloseTabMode) void {
@@ -547,7 +718,7 @@ pub fn closeTabs(self: *Window, surface: *Surface, mode: apprt.action.CloseTabMo
     if (mode == .this) return self.closeTabAt(pos);
 
     const alloc = self.app.core_app.alloc;
-    var targets: std.ArrayList(*Surface) = .empty;
+    var targets: std.ArrayList(u64) = .empty;
     defer targets.deinit(alloc);
     var confirm = false;
     for (self.tabs.items, 0..) |tab, i| {
@@ -557,44 +728,94 @@ pub fn closeTabs(self: *Window, surface: *Surface, mode: apprt.action.CloseTabMo
             .right => i > pos,
         };
         if (!close) continue;
-        targets.append(alloc, tab.focused) catch return;
+        targets.append(alloc, tab.id) catch return;
         if (!confirm) confirm = self.tabNeedsConfirm(i);
     }
     if (targets.items.len == 0) return;
     if (confirm and !dialogs.confirmClose(self.hwnd, .tab)) return;
-    for (targets.items) |s| {
-        if (self.tabIndex(s)) |i| self.removeTab(i);
-    }
+    self.closeTabIds(targets.items);
 }
 
-fn removeTab(self: *Window, index: usize) void {
+/// Close tabs without asking, as one operation for undo. Closes the window
+/// when no tabs are left.
+pub fn closeTabIds(self: *Window, ids: []const u64) void {
+    var count: usize = 0;
+    for (ids) |id| {
+        if (self.tabById(id) != null) count += 1;
+    }
+    if (count == 0) return;
+    if (count >= self.tabs.items.len) return self.closeNow();
+
+    const app = self.app;
+    const alloc = app.core_app.alloc;
+    const undoable = undopkg.enabled(app);
+    var closed: std.ArrayList(undopkg.Saved) = .empty;
+    for (ids) |id| {
+        const index = self.tabById(id) orelse continue;
+        const tab = self.takeTab(index);
+        undopkg.forgetTab(app, id);
+        if (undoable) keep: {
+            closed.append(alloc, .{ .tab = tab, .index = index }) catch break :keep;
+            self.park(&tab.tree, null);
+            continue;
+        }
+        freeTab(alloc, tab);
+    }
+    if (closed.items.len == 0) return;
+    undopkg.register(app, .{ .restore_tabs = .{
+        .window = self.id,
+        .tabs = closed,
+        .shell = self.shell(),
+    } });
+}
+
+/// Remove a tab that isn't the only one. Its surfaces stay in this window.
+fn takeTab(self: *Window, index: usize) Tab {
     self.cancelDrag();
     const tab = self.tabs.orderedRemove(index);
-    const remaining = self.tabs.items.len;
-    if (remaining == 0) {
-        self.active = 0;
-        self.split_view.clear();
-        self.destroyTab(tab);
-        if (self.quick) quickpkg.hide(self.app, true);
-        if (self.hwnd) |hwnd| _ = c.DestroyWindow(hwnd);
-        return;
-    }
-
     if (index < self.active) {
         self.active -= 1;
     } else if (index == self.active) {
-        self.activate(@min(index, remaining - 1), tab.focused);
+        self.activate(@min(index, self.tabs.items.len - 1), tab.focused);
     }
-    self.destroyTab(tab);
     self.layout();
     self.tab_bar.invalidate();
     self.refreshTitle();
+    return tab;
+}
+
+/// Close the window without asking.
+pub fn closeNow(self: *Window) void {
+    const hwnd = self.hwnd orelse return;
+    const app = self.app;
+    for (self.tabs.items) |tab| undopkg.forgetTab(app, tab.id);
+    if (self.quick) {
+        self.destroyTabs();
+        quickpkg.hide(app, true);
+    } else if (self.tabs.items.len > 0 and undopkg.enabled(app)) {
+        const saved = self.shell();
+        const active = self.active;
+        const tabs = self.tabs;
+        self.cancelDrag();
+        self.split_view.clear();
+        self.tabs = .empty;
+        self.active = 0;
+        if (c.GetForegroundWindow() == hwnd) _ = c.SetFocus(hwnd);
+        for (tabs.items) |*tab| self.park(&tab.tree, null);
+        undopkg.register(app, .{ .restore_window = .{
+            .tabs = tabs,
+            .active = active,
+            .shell = saved,
+        } });
+    }
+    _ = c.DestroyWindow(hwnd);
 }
 
 pub fn closeSurface(self: *Window, surface: *Surface) void {
-    const index = self.tabIndex(surface) orelse return surface.destroy();
+    // A terminal kept for an undo shows that its process exited, as on macOS.
+    const index = self.tabIndex(surface) orelse return;
     const tab = &self.tabs.items[index];
-    if (!tab.tree.isSplit()) return self.removeTab(index);
+    if (!tab.tree.isSplit()) return self.closeTabIds(&.{tab.id});
 
     const alloc = self.app.core_app.alloc;
     const handle = tab.tree.locate(surface) orelse return;
@@ -609,11 +830,15 @@ pub fn closeSurface(self: *Window, surface: *Surface) void {
         return;
     };
     const focus = index == self.active and self.shouldFocus(surface);
-    self.replaceTree(tab, tree);
+    self.cancelDrag();
+    const id = tab.id;
+    const old = tab.tree;
+    const old_focused = tab.focused;
+    tab.tree = tree;
     tab.focused = next;
     self.layout();
     if (focus) self.focusActive();
-    surface.destroy();
+    self.retireTree(id, old, old_focused);
     self.tab_bar.invalidate();
     self.refreshTitle();
 }
@@ -665,7 +890,7 @@ pub fn newSplit(self: *Window, surface: *Surface, direction: apprt.action.SplitD
     const focus = index == self.active and self.shouldFocus(surface);
 
     const new = try Surface.create(self, rect, .split, surface.core());
-    errdefer new.destroy();
+    errdefer new.unref();
     var single = try SplitView.Tree.init(alloc, new);
     defer single.deinit();
 
@@ -673,13 +898,19 @@ pub fn newSplit(self: *Window, surface: *Surface, direction: apprt.action.SplitD
     const tab = &self.tabs.items[i];
     const handle = tab.tree.locate(surface) orelse return error.SurfaceNotFound;
     const tree = try tab.tree.split(alloc, handle, dir, 0.5, &single);
-    self.replaceTree(tab, tree);
+    // The tree holds it now.
+    new.unref();
+    self.cancelDrag();
+    const id = tab.id;
+    const old = tab.tree;
+    tab.tree = tree;
     tab.focused = new;
     self.layout();
     if (focus) self.focusActive();
+    self.retireTree(id, old, surface);
     self.tab_bar.invalidate();
     self.refreshTitle();
-    log.debug("new split direction={t} nodes={}", .{ direction, tab.tree.nodes.len });
+    log.debug("new split direction={t} nodes={}", .{ direction, tree.nodes.len });
 }
 
 pub fn gotoSplit(self: *Window, surface: *Surface, to: apprt.action.GotoSplit) bool {
@@ -825,6 +1056,7 @@ fn sendMci(alloc: std.mem.Allocator, command: []const u8) !void {
 }
 
 pub fn ringBell(self: *Window) void {
+    if (self.parking) return;
     const hwnd = self.hwnd orelse return;
     const features = self.app.config.@"bell-features";
     if (features.system) _ = c.MessageBeep(c.MB_OK);
@@ -1282,12 +1514,8 @@ fn pointFromLparam(lparam: c.LPARAM) c.POINT {
 
 fn handleClose(self: *Window) void {
     if (self.quick) return quickpkg.hide(self.app, true);
-    for (0..self.tabs.items.len) |i| {
-        if (!self.tabNeedsConfirm(i)) continue;
-        if (!dialogs.confirmClose(self.hwnd, .window)) return;
-        break;
-    }
-    if (self.hwnd) |hwnd| _ = c.DestroyWindow(hwnd);
+    if (self.needsConfirm() and !dialogs.confirmClose(self.hwnd, .window)) return;
+    self.closeNow();
 }
 
 /// Limit a manual resize to whole cells, for window-step-resize.

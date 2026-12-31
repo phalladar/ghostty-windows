@@ -26,6 +26,8 @@ core_surface: CoreSurface,
 app: *App,
 window: *Window,
 hwnd: ?c.HWND = null,
+/// Held by the split trees of tabs and undo operations.
+refs: usize = 1,
 initialized: bool = false,
 size: apprt.SurfaceSize = .{ .width = 800, .height = 600 },
 content_scale: apprt.ContentScale = .{ .x = 1, .y = 1 },
@@ -174,7 +176,7 @@ pub fn deinit(self: *Surface) void {
     log.debug("core surface deinitialized", .{});
 }
 
-pub fn destroy(self: *Surface) void {
+fn destroy(self: *Surface) void {
     const alloc = self.app.core_app.alloc;
     log.debug("surface destroy", .{});
 
@@ -208,11 +210,13 @@ pub fn core(self: *Surface) *CoreSurface {
 }
 
 pub fn ref(self: *Surface) *Surface {
+    self.refs += 1;
     return self;
 }
 
 pub fn unref(self: *Surface) void {
-    _ = self;
+    self.refs -= 1;
+    if (self.refs == 0) self.destroy();
 }
 
 pub fn rtApp(self: *const Surface) *App {
