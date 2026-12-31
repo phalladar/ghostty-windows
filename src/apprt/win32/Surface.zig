@@ -14,6 +14,9 @@ const clipboard = @import("clipboard.zig");
 const key = @import("key.zig");
 const dialogs = @import("dialogs.zig");
 const ime = @import("ime.zig");
+const Overlay = @import("Overlay.zig");
+const Search = @import("Search.zig");
+const Scrollbar = @import("Scrollbar.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -39,8 +42,34 @@ mouse_shape: terminal.MouseShape = .text,
 mouse_hidden: bool = false,
 mouse_tracking: bool = false,
 mouse_buttons: u16 = 0,
+/// Set when a right press asked for the context menu, shown on release.
+menu_pending: bool = false,
+readonly: bool = false,
+
+dimmed: bool = false,
+dim_overlay: Overlay = .{},
+resize_overlay: Overlay = .{},
+link_overlay: Overlay = .{},
+key_overlay: Overlay = .{},
+readonly_overlay: Overlay = .{},
+search: Search = .{},
+scrollbar: Scrollbar = .{},
+link_url: ?[]const u8 = null,
+key_sequence: std.ArrayList(u8) = .empty,
+key_tables: std.ArrayList([]const u8) = .empty,
+
+/// State to decide if a size change shows the resize overlay.
+/// When we were ready to be shown. No resize label appears just after this.
+created_ms: u64 = 0,
+focused_ms: u64 = 0,
+overlay_size: apprt.SurfaceSize = .{ .width = 0, .height = 0 },
 
 const WM_GHOSTTY_FOCUS = c.WM_APP + 0x50;
+const resize_overlay_timer_id: c.UINT_PTR = 0x6701;
+
+/// Size changes this soon after creation or focus come from layout and not
+/// from the user, so they don't show the resize overlay.
+const resize_overlay_quiet_ms = 500;
 
 pub fn create(
     window: *Window,
@@ -58,6 +87,7 @@ pub fn create(
         .core_surface = undefined,
         .app = app,
         .window = window,
+        .created_ms = std.math.maxInt(u64),
     };
 
     const hwnd = c.CreateWindowExW(
@@ -108,6 +138,7 @@ pub fn create(
     self.core_surface.sizeCallback(self.size) catch |err| {
         log.warn("error in size callback err={}", .{err});
     };
+    self.created_ms = c.GetTickCount64();
 
     return self;
 }
@@ -125,6 +156,18 @@ pub fn destroy(self: *Surface) void {
     log.debug("surface destroy", .{});
 
     self.deinit();
+
+    self.search.deinit();
+    self.scrollbar.deinit();
+    self.dim_overlay.deinit(alloc);
+    self.resize_overlay.deinit(alloc);
+    self.link_overlay.deinit(alloc);
+    self.key_overlay.deinit(alloc);
+    self.readonly_overlay.deinit(alloc);
+    if (self.link_url) |v| alloc.free(v);
+    self.key_sequence.deinit(alloc);
+    for (self.key_tables.items) |v| alloc.free(v);
+    self.key_tables.deinit(alloc);
 
     if (self.hwnd) |hwnd| {
         self.hwnd = null;
@@ -262,8 +305,273 @@ pub fn waitPresented(self: *Surface, timeout_ms: u32) bool {
     );
 }
 
+/// Dim this surface because it is an unfocused split. Safe to call again
+/// with the same value to pick up a new size or configuration.
+pub fn setDimmed(self: *Surface, dimmed: bool) void {
+    self.dimmed = dimmed;
+    const hwnd = self.hwnd orelse return;
+    const config = &self.app.config;
+    const alpha: u8 = @intFromFloat(@round((1 - config.@"unfocused-split-opacity") * 255));
+    if (!dimmed or alpha == 0) return self.dim_overlay.hide();
+    self.dim_overlay.background = Window.Chrome.colorRef(
+        config.@"unfocused-split-fill" orelse config.background,
+    );
+    self.dim_overlay.setAlpha(alpha);
+    self.dim_overlay.cover(hwnd, self.app.instance);
+}
+
+fn showLabel(self: *Surface, overlay: *Overlay, text: []const u8, anchor: Overlay.Anchor) void {
+    const hwnd = self.hwnd orelse return;
+    const config = &self.app.config;
+    overlay.background = Window.Chrome.colorRef(config.background);
+    overlay.foreground = Window.Chrome.colorRef(config.foreground);
+    overlay.label(self.app.core_app.alloc, hwnd, self.app.instance, text, anchor);
+}
+
+/// Move the overlays that depend on our size.
+fn layoutOverlays(self: *Surface) void {
+    if (self.dimmed) self.setDimmed(true);
+    self.showLinkPreview();
+    self.showKeyState();
+    self.setReadonly(self.readonly);
+    self.search.layout();
+    self.scrollbar.layout();
+}
+
+/// The window that gets the keyboard when our terminal window is activated.
+pub fn focusTarget(self: *const Surface) ?c.HWND {
+    if (self.search.active and self.search.focused) return self.search.field;
+    return self.hwnd;
+}
+
+fn showResizeOverlay(self: *Surface) void {
+    const hwnd = self.hwnd orelse return;
+    const config = &self.app.config;
+
+    // Hiding and showing a tab or restoring a window isn't a resize.
+    const prev = self.overlay_size;
+    if (prev.width == self.size.width and prev.height == self.size.height) return;
+    self.overlay_size = self.size;
+
+    const now = c.GetTickCount64();
+    switch (config.@"resize-overlay") {
+        .never => return,
+        .always => {},
+        .@"after-first" => {
+            if (now -| self.created_ms < resize_overlay_quiet_ms) return;
+            if (now -| self.focused_ms < resize_overlay_quiet_ms) return;
+        },
+    }
+
+    const grid = self.core_surface.size.grid();
+    var buf: [32]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf, "{d} ⨯ {d}", .{ grid.columns, grid.rows }) catch return;
+    self.showLabel(&self.resize_overlay, text, switch (config.@"resize-overlay-position") {
+        .center => .{ .x = .center, .y = .center },
+        .@"top-left" => .{ .x = .left, .y = .top },
+        .@"top-center" => .{ .x = .center, .y = .top },
+        .@"top-right" => .{ .x = .right, .y = .top },
+        .@"bottom-left" => .{ .x = .left, .y = .bottom },
+        .@"bottom-center" => .{ .x = .center, .y = .bottom },
+        .@"bottom-right" => .{ .x = .right, .y = .bottom },
+    });
+    const duration = config.@"resize-overlay-duration".asMilliseconds();
+    if (c.SetTimer(hwnd, resize_overlay_timer_id, duration, null) == 0) self.resize_overlay.hide();
+}
+
+/// Show the target of the hovered link. Empty hides it.
+pub fn setLinkPreview(self: *Surface, url: []const u8) void {
+    const alloc = self.app.core_app.alloc;
+    const copy: ?[]const u8 = if (url.len == 0) null else alloc.dupe(u8, url) catch null;
+    if (self.link_url) |v| alloc.free(v);
+    self.link_url = copy;
+    self.showLinkPreview();
+}
+
+fn showLinkPreview(self: *Surface) void {
+    const url = self.link_url orelse return self.link_overlay.hide();
+    self.showLabel(&self.link_overlay, url, .{ .x = .left, .y = .bottom });
+
+    // Get out of the way if the mouse is where the label goes.
+    const hwnd = self.link_overlay.hwnd orelse return;
+    var rect: c.RECT = .{};
+    var pt: c.POINT = .{ .x = 0, .y = 0 };
+    if (!c.GetWindowRect(hwnd, &rect).toBool() or !c.GetCursorPos(&pt).toBool()) return;
+    if (pt.x >= rect.left and pt.x < rect.right and pt.y >= rect.top and pt.y < rect.bottom) {
+        self.showLabel(&self.link_overlay, url, .{ .x = .right, .y = .bottom });
+    }
+}
+
+pub fn setReadonly(self: *Surface, readonly: bool) void {
+    self.readonly = readonly;
+    if (!readonly) return self.readonly_overlay.hide();
+    self.showLabel(&self.readonly_overlay, "Read-only", .{ .x = .right, .y = .top });
+}
+
+pub fn keySequence(self: *Surface, value: apprt.action.KeySequence) !void {
+    const alloc = self.app.core_app.alloc;
+    switch (value) {
+        .trigger => |trigger| {
+            var buf: [64]u8 = undefined;
+            const label = triggerLabel(&buf, trigger);
+            if (self.key_sequence.items.len > 0) try self.key_sequence.append(alloc, ' ');
+            try self.key_sequence.appendSlice(alloc, label);
+        },
+        .end => self.key_sequence.clearRetainingCapacity(),
+    }
+    self.showKeyState();
+}
+
+pub fn keyTable(self: *Surface, value: apprt.action.KeyTable) !void {
+    const alloc = self.app.core_app.alloc;
+    switch (value) {
+        .activate => |name| {
+            const copy = try alloc.dupe(u8, name);
+            errdefer alloc.free(copy);
+            try self.key_tables.append(alloc, copy);
+        },
+        .deactivate => if (self.key_tables.pop()) |v| alloc.free(v),
+        .deactivate_all => {
+            for (self.key_tables.items) |v| alloc.free(v);
+            self.key_tables.clearRetainingCapacity();
+        },
+    }
+    self.showKeyState();
+}
+
+/// Show the active key tables and the keys pressed so far in a sequence.
+fn showKeyState(self: *Surface) void {
+    if (self.key_tables.items.len == 0 and self.key_sequence.items.len == 0) {
+        return self.key_overlay.hide();
+    }
+    const alloc = self.app.core_app.alloc;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(alloc);
+    self.formatKeyState(alloc, &text) catch return;
+    self.showLabel(&self.key_overlay, text.items, .{ .x = .center, .y = .bottom });
+}
+
+fn formatKeyState(self: *const Surface, alloc: std.mem.Allocator, text: *std.ArrayList(u8)) !void {
+    for (self.key_tables.items, 0..) |name, i| {
+        if (i > 0) try text.appendSlice(alloc, " › ");
+        try text.appendSlice(alloc, name);
+    }
+    if (self.key_sequence.items.len == 0) return;
+    if (text.items.len > 0) try text.appendSlice(alloc, "  |  ");
+    try text.appendSlice(alloc, self.key_sequence.items);
+    try text.appendSlice(alloc, " …");
+}
+
+/// A readable name for a key, such as "Ctrl+Shift+P".
+pub fn triggerLabel(buf: []u8, trigger: input.Binding.Trigger) []const u8 {
+    var writer: std.Io.Writer = .fixed(buf);
+    writeTriggerLabel(&writer, trigger) catch {};
+    return writer.buffered();
+}
+
+fn writeTriggerLabel(writer: *std.Io.Writer, trigger: input.Binding.Trigger) std.Io.Writer.Error!void {
+    if (trigger.mods.super) try writer.writeAll("Win+");
+    if (trigger.mods.ctrl) try writer.writeAll("Ctrl+");
+    if (trigger.mods.alt) try writer.writeAll("Alt+");
+    if (trigger.mods.shift) try writer.writeAll("Shift+");
+    switch (trigger.key) {
+        .physical => |k| {
+            const name = @tagName(k);
+            const short = if (std.mem.startsWith(u8, name, "key_")) name["key_".len..] else name;
+            for (short, 0..) |ch, i| try writer.writeByte(switch (ch) {
+                '_' => ' ',
+                else => if (i == 0) std.ascii.toUpper(ch) else ch,
+            });
+        },
+        .unicode => |cp| if (cp < 128)
+            try writer.writeByte(std.ascii.toUpper(@intCast(cp)))
+        else
+            try writer.print("{u}", .{cp}),
+        .catch_all => try writer.writeAll("Any"),
+    }
+}
+
+const MenuItem = enum(u16) {
+    copy = 1,
+    paste,
+    split_right,
+    split_left,
+    split_down,
+    split_up,
+    close,
+    reset,
+    readonly,
+    tab_title,
+    terminal_title,
+
+    fn action(self: MenuItem) input.Binding.Action {
+        return switch (self) {
+            .copy => .{ .copy_to_clipboard = .mixed },
+            .paste => .paste_from_clipboard,
+            .split_right => .{ .new_split = .right },
+            .split_left => .{ .new_split = .left },
+            .split_down => .{ .new_split = .down },
+            .split_up => .{ .new_split = .up },
+            .close => .close_surface,
+            .reset => .reset,
+            .readonly => .toggle_readonly,
+            .tab_title => .prompt_tab_title,
+            .terminal_title => .prompt_surface_title,
+        };
+    }
+};
+
+fn showContextMenu(self: *Surface) void {
+    const hwnd = self.hwnd orelse return;
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const menu = c.CreatePopupMenu() orelse return;
+    defer _ = c.DestroyMenu(menu);
+
+    const Entry = struct { item: ?MenuItem, text: ?c.LPCWSTR = null };
+    const entries = [_]Entry{
+        .{ .item = .copy, .text = L("Copy") },
+        .{ .item = .paste, .text = L("Paste") },
+        .{ .item = null },
+        .{ .item = .split_right, .text = L("Split Right") },
+        .{ .item = .split_left, .text = L("Split Left") },
+        .{ .item = .split_down, .text = L("Split Down") },
+        .{ .item = .split_up, .text = L("Split Up") },
+        .{ .item = null },
+        .{ .item = .close, .text = L("Close Split") },
+        .{ .item = null },
+        .{ .item = .reset, .text = L("Reset Terminal") },
+        .{ .item = .readonly, .text = L("Terminal Read-only") },
+        .{ .item = null },
+        .{ .item = .tab_title, .text = L("Change Tab Title...") },
+        .{ .item = .terminal_title, .text = L("Change Terminal Title...") },
+    };
+    for (entries) |entry| {
+        const item = entry.item orelse {
+            _ = c.AppendMenuW(menu, c.MF_SEPARATOR, 0, null);
+            continue;
+        };
+        if (item == .copy and !self.core_surface.hasSelection()) continue;
+        const checked: c.UINT = if (item == .readonly and self.readonly) c.MF_CHECKED else 0;
+        _ = c.AppendMenuW(menu, c.MF_STRING | checked, @backingInt(item), entry.text);
+    }
+
+    // The menu runs a message loop, so we may be destroyed when it returns.
+    const app = self.app;
+    const window = self.window;
+    var pt: c.POINT = .{ .x = 0, .y = 0 };
+    _ = c.GetCursorPos(&pt);
+    const id = c.TrackPopupMenu(menu, c.TPM_RIGHTBUTTON | c.TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, null);
+    if (id <= 0 or !dialogs.liveSurface(app, self, window)) return;
+
+    const item = std.enums.fromInt(MenuItem, @as(u16, @intCast(id))) orelse return;
+    _ = self.core_surface.performBindingAction(item.action()) catch |err| {
+        log.warn("error performing menu action err={}", .{err});
+    };
+}
+
 fn focusChanged(self: *Surface, focused: bool) void {
     self.focused = focused;
+    if (focused) self.focused_ms = c.GetTickCount64();
     const hwnd = self.hwnd orelse return;
     _ = c.PostMessageW(hwnd, WM_GHOSTTY_FOCUS, 0, 0);
 }
@@ -326,8 +634,13 @@ fn mouseMove(self: *Surface, wparam: c.WPARAM, lparam: c.LPARAM) void {
     const y: i16 = @bitCast(c.hiword(lparam));
     const pos: apprt.CursorPos = .{ .x = @floatFromInt(x), .y = @floatFromInt(y) };
     if (pos.x == self.cursor_pos.x and pos.y == self.cursor_pos.y) return;
+    // The first position only means that we appeared below the mouse.
+    const moved = self.cursor_pos.x >= 0;
     self.cursor_pos = pos;
+    if (moved and !self.focused and self.mouse_buttons == 0 and
+        self.app.config.@"focus-follows-mouse") self.window.focusFollowsMouse(self);
     if (!self.initialized) return;
+    if (self.mouse_buttons == 0) self.scrollbar.hover(self, x);
     self.core_surface.cursorPosCallback(pos, mouseMods(wparam)) catch |err| {
         log.warn("error in cursor pos callback err={}", .{err});
     };
@@ -367,14 +680,26 @@ fn mouseButton(
     }
 
     if (!self.initialized) return;
-    _ = self.core_surface.mouseButtonCallback(state, button, mouseMods(wparam)) catch |err| {
+    const consumed = self.core_surface.mouseButtonCallback(state, button, mouseMods(wparam)) catch |err| err: {
         log.warn("error in mouse button callback err={}", .{err});
+        break :err true;
     };
+    if (button != .right) return;
+    switch (state) {
+        .press => self.menu_pending = !consumed and
+            self.app.config.@"right-click-action" == .@"context-menu",
+        .release => if (self.menu_pending) {
+            self.menu_pending = false;
+            self.showContextMenu();
+        },
+    }
 }
 
 fn captureLost(self: *Surface) void {
     const buttons = self.mouse_buttons;
     self.mouse_buttons = 0;
+    // Our own release of the capture gets here with no buttons left.
+    if (buttons != 0) self.menu_pending = false;
     self.mouse_tracking = false;
     self.trackMouseLeave();
     if (buttons == 0 or !self.initialized) return;
@@ -736,7 +1061,15 @@ pub fn wndProc(
                 self.core_surface.sizeCallback(self.size) catch |err| {
                     log.warn("error in size callback err={}", .{err});
                 };
+                self.layoutOverlays();
+                self.showResizeOverlay();
             }
+            return 0;
+        },
+
+        c.WM_TIMER => if (wparam == resize_overlay_timer_id) {
+            _ = c.KillTimer(hwnd, resize_overlay_timer_id);
+            self.resize_overlay.hide();
             return 0;
         },
 
@@ -753,6 +1086,7 @@ pub fn wndProc(
         c.WM_ERASEBKGND => return 1,
 
         c.WM_SETFOCUS => {
+            self.search.focused = false;
             self.focusChanged(true);
             self.window.surfaceFocused(self);
             return 0;

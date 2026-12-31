@@ -514,3 +514,69 @@ pub extern "user32" fn DeferWindowPos(hdwp: HDWP, hwnd: HWND, after: ?HWND, x: c
 pub extern "user32" fn EndDeferWindowPos(hdwp: HDWP) callconv(.winapi) BOOL;
 pub extern "user32" fn GetCursorPos(pt: *POINT) callconv(.winapi) BOOL;
 pub extern "user32" fn ScreenToClient(hwnd: HWND, pt: *POINT) callconv(.winapi) BOOL;
+
+pub const WS_EX_LAYERED: DWORD = 0x00080000;
+pub const WS_EX_NOACTIVATE: DWORD = 0x08000000;
+pub const LWA_ALPHA: DWORD = 0x00000002;
+pub const HWND_BOTTOM: HWND = @ptrFromInt(1);
+pub const WM_NCHITTEST: UINT = 0x0084;
+pub const HTTRANSPARENT: LRESULT = -1;
+pub const DT_CALCRECT: UINT = 0x00000400;
+pub extern "user32" fn SetLayeredWindowAttributes(hwnd: HWND, key: COLORREF, alpha: u8, flags: DWORD) callconv(.winapi) BOOL;
+pub extern "user32" fn GetDC(hwnd: ?HWND) callconv(.winapi) ?HDC;
+pub extern "user32" fn ReleaseDC(hwnd: ?HWND, hdc: HDC) callconv(.winapi) c_int;
+
+pub const MF_STRING: UINT = 0x00000000;
+pub const MF_CHECKED: UINT = 0x00000008;
+pub const MF_SEPARATOR: UINT = 0x00000800;
+pub const TPM_RIGHTBUTTON: UINT = 0x0002;
+pub const TPM_RETURNCMD: UINT = 0x0100;
+pub extern "user32" fn CreatePopupMenu() callconv(.winapi) ?HMENU;
+pub extern "user32" fn AppendMenuW(menu: HMENU, flags: UINT, id: UINT_PTR, item: ?LPCWSTR) callconv(.winapi) BOOL;
+pub extern "user32" fn TrackPopupMenu(menu: HMENU, flags: UINT, x: c_int, y: c_int, reserved: c_int, hwnd: HWND, rect: ?*const RECT) callconv(.winapi) c_int;
+pub extern "user32" fn DestroyMenu(menu: HMENU) callconv(.winapi) BOOL;
+pub extern "user32" fn IsWindowArranged(hwnd: HWND) callconv(.winapi) BOOL;
+pub extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+pub const VK_RETURN: UINT = 0x0D;
+pub const VK_UP: UINT = 0x26;
+pub const VK_DOWN: UINT = 0x28;
+pub const DT_RIGHT: UINT = 0x00000002;
+pub extern "gdi32" fn SetBkColor(hdc: HDC, color: COLORREF) callconv(.winapi) COLORREF;
+
+pub const HRGN = *opaque {};
+pub const DWM_BB_ENABLE: DWORD = 0x1;
+pub const DWM_BB_BLURREGION: DWORD = 0x2;
+pub const DWM_BLURBEHIND = extern struct {
+    dwFlags: DWORD,
+    fEnable: BOOL = .FALSE,
+    hRgnBlur: ?HRGN = null,
+    fTransitionOnMaximized: BOOL = .FALSE,
+};
+pub extern "dwmapi" fn DwmEnableBlurBehindWindow(hwnd: HWND, bb: *const DWM_BLURBEHIND) callconv(.winapi) HRESULT;
+pub extern "gdi32" fn CreateRectRgn(x1: c_int, y1: c_int, x2: c_int, y2: c_int) callconv(.winapi) ?HRGN;
+
+pub const HPAINTBUFFER = *opaque {};
+pub const BPBF_TOPDOWNDIB: c_int = 2;
+pub extern "uxtheme" fn BufferedPaintInit() callconv(.winapi) HRESULT;
+pub extern "uxtheme" fn BufferedPaintUnInit() callconv(.winapi) HRESULT;
+pub extern "uxtheme" fn BeginBufferedPaint(target: HDC, rect: *const RECT, format: c_int, params: ?*const anyopaque, hdc: *?HDC) callconv(.winapi) ?HPAINTBUFFER;
+pub extern "uxtheme" fn BufferedPaintSetAlpha(buffer: HPAINTBUFFER, rect: ?*const RECT, alpha: u8) callconv(.winapi) HRESULT;
+pub extern "uxtheme" fn EndBufferedPaint(buffer: HPAINTBUFFER, update: BOOL) callconv(.winapi) HRESULT;
+
+// Undocumented, but used by many programs since Windows 10.
+pub const ACCENT_DISABLED: DWORD = 0;
+pub const ACCENT_ENABLE_BLURBEHIND: DWORD = 3;
+pub const WCA_ACCENT_POLICY: DWORD = 19;
+pub const ACCENT_POLICY = extern struct {
+    AccentState: DWORD,
+    AccentFlags: DWORD = 0,
+    GradientColor: DWORD = 0,
+    AnimationId: DWORD = 0,
+};
+pub const WINDOWCOMPOSITIONATTRIBDATA = extern struct {
+    Attrib: DWORD,
+    pvData: *anyopaque,
+    cbData: usize,
+};
+pub const SetWindowCompositionAttribute = *const fn (HWND, *const WINDOWCOMPOSITIONATTRIBDATA) callconv(.winapi) BOOL;
+pub extern "kernel32" fn GetProcAddress(module: HINSTANCE, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;

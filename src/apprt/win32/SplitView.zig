@@ -4,6 +4,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const split_tree = @import("../../datastruct/split_tree.zig");
 const Surface = @import("Surface.zig");
+const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
 
 pub const Tree = split_tree.SplitTree(Surface);
@@ -177,10 +178,13 @@ pub fn paint(
     dpi: c.UINT,
     background: c.COLORREF,
     line: c.COLORREF,
+    /// The buffer behind hdc and the alpha of the background, if transparent.
+    transparent: ?struct { backdrop.Buffer, u8 },
 ) void {
     const bg_brush = c.CreateSolidBrush(background) orelse return;
     defer _ = c.DeleteObject(bg_brush);
     _ = c.FillRect(hdc, &dirty, bg_brush);
+    if (transparent) |t| t[0].setAlpha(null, t[1]);
     if (self.dividers.items.len == 0) return;
     const line_brush = c.CreateSolidBrush(line) orelse return;
     defer _ = c.DeleteObject(line_brush);
@@ -198,6 +202,7 @@ pub fn paint(
             },
         }
         _ = c.FillRect(hdc, &r, line_brush);
+        if (transparent) |t| t[0].setAlpha(r, 255);
     }
 }
 

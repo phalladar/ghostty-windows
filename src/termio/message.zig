@@ -48,6 +48,10 @@ pub const Message = union(enum) {
     /// Resize the window.
     resize: renderer.Size,
 
+    /// Tell the pty its size again even if it is unchanged. ConPTY applies
+    /// CSI 8 t to itself, so it can have another size than we last gave it.
+    resync_size: renderer.Size,
+
     /// Request a size report is sent to the PTY ([in-band
     /// size report, mode 2048](https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83) and
     /// [XTWINOPS](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps;Ps;Ps-t.1EB0)).

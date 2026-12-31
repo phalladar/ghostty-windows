@@ -10,6 +10,11 @@ const c = @import("c.zig");
 const Window = @import("Window.zig");
 const Surface = @import("Surface.zig");
 const TabBar = @import("TabBar.zig");
+const Overlay = @import("Overlay.zig");
+const Search = @import("Search.zig");
+const Scrollbar = @import("Scrollbar.zig");
+const CommandPalette = @import("CommandPalette.zig");
+const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
 const dialogs = @import("dialogs.zig");
 const ipcpkg = @import("ipc.zig");
@@ -21,6 +26,10 @@ pub const message_class_name = L("GhosttyMessage");
 pub const window_class_name = L("GhosttyWindow");
 pub const surface_class_name = L("GhosttySurface");
 pub const tab_bar_class_name = L("GhosttyTabBar");
+pub const overlay_class_name = L("GhosttyOverlay");
+pub const search_class_name = L("GhosttySearch");
+pub const scrollbar_class_name = L("GhosttyScrollbar");
+pub const palette_class_name = L("GhosttyCommandPalette");
 
 const WM_GHOSTTY_TICK = c.WM_APP + 1;
 const WM_GHOSTTY_COLOR_SCHEME = c.WM_APP + 2;
@@ -28,6 +37,7 @@ const WM_GHOSTTY_CONFIG_ERRORS = c.WM_APP + 3;
 const WM_GHOSTTY_CONFIRM_QUIT = c.WM_APP + 4;
 const WM_GHOSTTY_CLOSE_ALL = c.WM_APP + 5;
 const quit_timer_id: c.UINT_PTR = 1;
+const opaque_arg: [:0]const u8 = "--background-opacity=1";
 
 core_app: *CoreApp,
 config: Config,
@@ -38,6 +48,8 @@ last_active: ?*Window = null,
 tick_pending: std.atomic.Value(bool) = .init(false),
 quit_timer_active: bool = false,
 quitting: bool = false,
+/// The configured opacity while the background is toggled to opaque.
+toggled_opacity: ?f64 = null,
 color_scheme: apprt.ColorScheme = .light,
 chrome: Window.Chrome = .{},
 com_initialized: bool = false,
@@ -78,6 +90,9 @@ pub fn init(
     errdefer if (self.com_initialized) c.CoUninitialize();
     _ = c.SetCurrentProcessExplicitAppUserModelID(L("com.mitchellh.ghostty"));
 
+    _ = c.BufferedPaintInit();
+    errdefer _ = c.BufferedPaintUnInit();
+
     try registerClasses(instance);
     errdefer unregisterClasses(instance);
 
@@ -107,7 +122,7 @@ pub fn init(
 
     try core_app.updateConfig(self, &self.config);
 
-    _ = try Window.create(self);
+    if (self.config.@"initial-window") _ = try Window.create(self);
     if (!self.config._diagnostics.empty()) self.postToSelf(WM_GHOSTTY_CONFIG_ERRORS);
 }
 
@@ -152,9 +167,49 @@ fn registerClasses(instance: ?c.HINSTANCE) !void {
         .lpszClassName = tab_bar_class_name,
     };
     if (c.RegisterClassExW(&tab_bar_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(tab_bar_class_name, instance);
+
+    const overlay_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = Overlay.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = overlay_class_name,
+    };
+    if (c.RegisterClassExW(&overlay_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(overlay_class_name, instance);
+
+    const search_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = Search.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = search_class_name,
+    };
+    if (c.RegisterClassExW(&search_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(search_class_name, instance);
+
+    const scrollbar_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = Scrollbar.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = scrollbar_class_name,
+    };
+    if (c.RegisterClassExW(&scrollbar_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(scrollbar_class_name, instance);
+
+    const palette_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = CommandPalette.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = palette_class_name,
+    };
+    if (c.RegisterClassExW(&palette_wc) == 0) return error.RegisterClassFailed;
 }
 
 fn unregisterClasses(instance: ?c.HINSTANCE) void {
+    _ = c.UnregisterClassW(palette_class_name, instance);
+    _ = c.UnregisterClassW(scrollbar_class_name, instance);
+    _ = c.UnregisterClassW(search_class_name, instance);
+    _ = c.UnregisterClassW(overlay_class_name, instance);
     _ = c.UnregisterClassW(tab_bar_class_name, instance);
     _ = c.UnregisterClassW(surface_class_name, instance);
     _ = c.UnregisterClassW(window_class_name, instance);
@@ -165,7 +220,10 @@ pub fn run(self: *App) !void {
     log.debug("entering message loop", .{});
     defer log.debug("exiting message loop", .{});
 
-    if (self.windows.items.len == 0) self.quit();
+    if (self.windows.items.len == 0) {
+        // Without a first window we wait for a new-window request.
+        if (self.config.@"initial-window") self.quit() else self.armQuitTimer();
+    }
 
     var msg: c.MSG = .{};
     while (c.GetMessageW(&msg, null, 0, 0) > 0) {
@@ -188,6 +246,7 @@ pub fn terminate(self: *App) void {
     self.msg_hwnd = null;
     unregisterClasses(self.instance);
     self.config.deinit();
+    _ = c.BufferedPaintUnInit();
     if (self.com_initialized) c.CoUninitialize();
 }
 
@@ -361,6 +420,39 @@ fn disarmQuitTimer(self: *App) void {
     if (self.msg_hwnd) |hwnd| _ = c.KillTimer(hwnd, quit_timer_id);
 }
 
+fn toggleBackgroundOpacity(self: *App) !bool {
+    if (self.toggled_opacity) |v| {
+        self.toggled_opacity = null;
+        self.config.@"background-opacity" = v;
+        const steps = &self.config._replay_steps;
+        for (steps.items, 0..) |step, i| {
+            if (step == .arg and step.arg.ptr == opaque_arg.ptr) {
+                _ = steps.orderedRemove(i);
+                break;
+            }
+        }
+    } else {
+        if (self.config.@"background-opacity" >= 1) return false;
+        try self.setOpaque();
+    }
+    try self.core_app.updateConfig(self, &self.config);
+    return true;
+}
+
+/// Override the opacity. Surfaces with a light or dark theme replay the
+/// config, so the override has to be one of the replayed steps too.
+fn setOpaque(self: *App) !void {
+    const config = &self.config;
+    if (config.@"background-opacity" >= 1) return;
+    const steps = &config._replay_steps;
+    const index = for (steps.items, 0..) |step, i| {
+        if (step == .@"-e") break i;
+    } else steps.items.len;
+    try steps.insert(config._arena.?.allocator(), index, .{ .arg = opaque_arg });
+    self.toggled_opacity = config.@"background-opacity";
+    config.@"background-opacity" = 1;
+}
+
 fn reloadConfig(self: *App, target: apprt.Target, soft: bool) !void {
     if (!soft) {
         var config = try Config.load(self.core_app.alloc);
@@ -368,6 +460,10 @@ fn reloadConfig(self: *App, target: apprt.Target, soft: bool) !void {
         var old = self.config;
         defer old.deinit();
         self.config = config;
+        if (self.toggled_opacity != null) {
+            self.toggled_opacity = null;
+            try self.setOpaque();
+        }
         log.info("reloaded config diagnostics={}", .{self.config._diagnostics.items().len});
         if (!self.config._diagnostics.empty()) {
             if (self.msg_hwnd) |hwnd| _ = c.PostMessageW(hwnd, WM_GHOSTTY_CONFIG_ERRORS, 0, 0);
@@ -448,7 +544,12 @@ fn configChanged(self: *App, target: apprt.Target, config: *const Config) void {
     switch (target) {
         .app => {
             self.chrome = chrome;
-            for (self.windows.items) |window| window.applyChrome(chrome);
+            for (self.windows.items) |window| {
+                window.applyChrome(chrome);
+                window.updateDimming();
+                window.updateBackdrop();
+                window.palette.close();
+            }
         },
         .surface => |core_surface| core_surface.rt_surface.window.applyChrome(chrome),
     }
@@ -610,7 +711,86 @@ pub fn performAction(
             surface.setMouseVisibility(value == .visible);
         },
 
-        .mouse_over_link => {},
+        .mouse_over_link => {
+            const surface = targetSurface(target) orelse return false;
+            surface.setLinkPreview(value.url);
+        },
+
+        .resize_window => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.window.resizeSurface(surface, value);
+        },
+
+        .reset_window_size => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.window.resetSize();
+        },
+
+        .copy_title_to_clipboard => {
+            const surface = targetSurface(target) orelse return false;
+            const title = surface.getEffectiveTitle() orelse return false;
+            if (title.len == 0) return false;
+            clipboard.writeText(self.core_app.alloc, surface.hwnd, title) catch |err| {
+                log.warn("error copying title err={}", .{err});
+                return false;
+            };
+        },
+
+        .start_search => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.search.start(surface, value.needle);
+        },
+
+        .end_search => {
+            const surface = targetSurface(target) orelse return false;
+            surface.search.end();
+        },
+
+        .search_total => {
+            const surface = targetSurface(target) orelse return false;
+            surface.search.setTotal(value.total);
+        },
+
+        .search_selected => {
+            const surface = targetSurface(target) orelse return false;
+            surface.search.setSelected(value.selected);
+        },
+
+        .scrollbar => {
+            const surface = targetSurface(target) orelse return false;
+            surface.scrollbar.update(surface, value);
+        },
+
+        .toggle_command_palette => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.window.palette.toggle(surface.window);
+        },
+
+        .toggle_background_opacity => return self.toggleBackgroundOpacity(),
+
+        .toggle_window_decorations => {
+            const surface = targetSurface(target) orelse return false;
+            surface.window.toggleDecorations();
+        },
+
+        .readonly => {
+            const surface = targetSurface(target) orelse return false;
+            surface.setReadonly(value == .on);
+        },
+
+        .key_sequence => {
+            const surface = targetSurface(target) orelse return false;
+            surface.keySequence(value) catch |err| {
+                log.warn("error showing key sequence err={}", .{err});
+            };
+        },
+
+        .key_table => {
+            const surface = targetSurface(target) orelse return false;
+            surface.keyTable(value) catch |err| {
+                log.warn("error showing key table err={}", .{err});
+            };
+        },
 
         .progress_report => {
             const surface = targetSurface(target) orelse return false;
@@ -635,9 +815,6 @@ pub fn performAction(
         .renderer_health,
         .pwd,
         .selection_changed,
-        .readonly,
-        .key_sequence,
-        .key_table,
         .secure_input,
         => log.debug("ignored action={t}", .{action}),
 

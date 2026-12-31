@@ -278,6 +278,11 @@ pub fn focusGained(
     }
 }
 
+pub fn invalidateSize(self: *Exec) void {
+    if (comptime builtin.target.os.tag != .windows) return;
+    if (self.subprocess.pty) |*pty| pty.invalidateSize();
+}
+
 pub fn resize(
     self: *Exec,
     grid_size: renderer.GridSize,

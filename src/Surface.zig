@@ -1960,6 +1960,15 @@ fn resizeWindow(
     self: *Surface,
     size: terminal.StreamAction.ResizeWindow,
 ) !void {
+    // ConPTY already applied the request to itself. If we end up with any
+    // other size then the program would see the wrong one.
+    defer if (comptime builtin.target.os.tag == .windows) {
+        const grid = self.size.grid();
+        if (grid.rows != size.rows or grid.columns != size.columns) {
+            self.queueIo(.{ .resync_size = self.size }, .unlocked);
+        }
+    };
+
     if (!self.config.vt_window_resize_allowed) {
         log.info("resize_window requested, but disabled via config", .{});
         return;

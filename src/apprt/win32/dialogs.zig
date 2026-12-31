@@ -407,7 +407,7 @@ pub fn promptTitle(surface: *Surface, kind: apprt.action.PromptTitle) void {
     result catch |err| log.warn("error setting title err={}", .{err});
 }
 
-fn liveSurface(app: *App, surface: *Surface, window: *Window) bool {
+pub fn liveSurface(app: *App, surface: *Surface, window: *Window) bool {
     const found = for (app.core_app.surfaces.items) |s| {
         if (s == surface) break true;
     } else false;

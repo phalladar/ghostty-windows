@@ -5,6 +5,7 @@ const configpkg = @import("../../config.zig");
 const App = @import("App.zig");
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
+const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
 
 const log = std.log.scoped(.win32);
@@ -75,6 +76,10 @@ pub const Palette = struct {
 
     fn mix(a: configpkg.Config.Color, b: configpkg.Config.Color, t: f32) configpkg.Config.Color {
         return .{ .r = lerp(a.r, b.r, t), .g = lerp(a.g, b.g, t), .b = lerp(a.b, b.b, t) };
+    }
+
+    pub fn mixColor(a: configpkg.Config.Color, b: configpkg.Config.Color, t: f32) c.COLORREF {
+        return Window.Chrome.colorRef(mix(a, b, t));
     }
 
     fn mixRef(a: configpkg.Config.Color, b: c.COLORREF, t: f32) c.COLORREF {
@@ -227,6 +232,14 @@ fn paint(self: *TabBar, hwnd: c.HWND) void {
     };
 
     self.draw(mem, rect);
+    if (backdrop.opacity(&self.window().app.config) < 255) {
+        if (backdrop.Buffer.begin(hdc, rect)) |buffer| {
+            defer buffer.end();
+            _ = c.BitBlt(buffer.hdc, 0, 0, w, h, mem, 0, 0, c.SRCCOPY);
+            buffer.setAlpha(null, 255);
+            return;
+        }
+    }
     _ = c.BitBlt(hdc, 0, 0, w, h, mem, 0, 0, c.SRCCOPY);
 }
 

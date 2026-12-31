@@ -1,0 +1,237 @@
+//! A small layered child window drawn on top of a surface. Used for the
+//! dimming of unfocused splits and for short text labels (resize size, link
+//! preview, key sequence and read-only state). Never takes input.
+const Overlay = @This();
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const App = @import("App.zig");
+const c = @import("c.zig");
+const clipboard = @import("clipboard.zig");
+
+const log = std.log.scoped(.win32);
+
+const font_size = 12;
+const padding_x = 8;
+const padding_y = 5;
+
+hwnd: ?c.HWND = null,
+text: ?[:0]u16 = null,
+background: c.COLORREF = 0,
+foreground: c.COLORREF = 0xFFFFFF,
+alpha: u8 = 255,
+
+pub const Anchor = struct {
+    x: enum { left, center, right } = .center,
+    y: enum { top, center, bottom } = .center,
+};
+
+pub fn deinit(self: *Overlay, alloc: Allocator) void {
+    if (self.hwnd) |hwnd| {
+        self.hwnd = null;
+        _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
+        _ = c.DestroyWindow(hwnd);
+    }
+    if (self.text) |v| alloc.free(v);
+    self.text = null;
+}
+
+fn ensure(self: *Overlay, parent: c.HWND, instance: ?c.HINSTANCE) ?c.HWND {
+    if (self.hwnd) |hwnd| return hwnd;
+    const hwnd = c.CreateWindowExW(
+        c.WS_EX_LAYERED | c.WS_EX_NOACTIVATE | @as(c.DWORD, c.WS_EX_TRANSPARENT),
+        App.overlay_class_name,
+        null,
+        c.WS_CHILD | c.WS_CLIPSIBLINGS,
+        0,
+        0,
+        0,
+        0,
+        parent,
+        null,
+        instance,
+        self,
+    ) orelse {
+        log.warn("error creating overlay window", .{});
+        return null;
+    };
+    self.hwnd = hwnd;
+    _ = c.SetLayeredWindowAttributes(hwnd, 0, self.alpha, c.LWA_ALPHA);
+    return hwnd;
+}
+
+pub fn setAlpha(self: *Overlay, alpha: u8) void {
+    if (self.alpha == alpha) return;
+    self.alpha = alpha;
+    if (self.hwnd) |hwnd| _ = c.SetLayeredWindowAttributes(hwnd, 0, alpha, c.LWA_ALPHA);
+}
+
+pub fn visible(self: *const Overlay) bool {
+    const hwnd = self.hwnd orelse return false;
+    const bits: usize = @bitCast(c.GetWindowLongPtrW(hwnd, c.GWL_STYLE));
+    return bits & c.WS_VISIBLE != 0;
+}
+
+pub fn hide(self: *Overlay) void {
+    if (self.visible()) _ = c.ShowWindow(self.hwnd.?, c.SW_HIDE);
+}
+
+/// Cover the whole parent with the background color.
+pub fn cover(self: *Overlay, parent: c.HWND, instance: ?c.HINSTANCE) void {
+    const hwnd = self.ensure(parent, instance) orelse return;
+    var rect: c.RECT = .{};
+    _ = c.GetClientRect(parent, &rect);
+    // Bottom of our siblings so labels stay readable on a dimmed split.
+    _ = c.SetWindowPos(
+        hwnd,
+        c.HWND_BOTTOM,
+        0,
+        0,
+        rect.right,
+        rect.bottom,
+        c.SWP_NOACTIVATE | c.SWP_SHOWWINDOW,
+    );
+    _ = c.InvalidateRect(hwnd, null, .FALSE);
+    // The first paint is lost if it waits in the queue.
+    _ = c.UpdateWindow(hwnd);
+}
+
+/// Show a text label sized to its text.
+pub fn label(
+    self: *Overlay,
+    alloc: Allocator,
+    parent: c.HWND,
+    instance: ?c.HINSTANCE,
+    text: []const u8,
+    anchor: Anchor,
+) void {
+    const hwnd = self.ensure(parent, instance) orelse return;
+    const wide = clipboard.utf16FromUtf8(alloc, text) catch return;
+    if (self.text) |v| alloc.free(v);
+    self.text = wide;
+
+    const dpi = c.GetDpiForWindow(parent);
+    var area: c.RECT = .{};
+    _ = c.GetClientRect(parent, &area);
+    const size = measure(hwnd, wide, dpi);
+    const w = @min(size.x, area.right);
+    const h = @min(size.y, area.bottom);
+    const x = switch (anchor.x) {
+        .left => 0,
+        .center => @divTrunc(area.right - w, 2),
+        .right => area.right - w,
+    };
+    const y = switch (anchor.y) {
+        .top => 0,
+        .center => @divTrunc(area.bottom - h, 2),
+        .bottom => area.bottom - h,
+    };
+    _ = c.SetWindowPos(hwnd, null, x, y, w, h, c.SWP_NOACTIVATE | c.SWP_SHOWWINDOW);
+    _ = c.InvalidateRect(hwnd, null, .FALSE);
+    _ = c.UpdateWindow(hwnd);
+}
+
+pub fn scale(v: i32, dpi: c.UINT) i32 {
+    return @intCast(@divTrunc(v * @as(i32, @intCast(dpi)), 96));
+}
+
+pub fn createFont(dpi: c.UINT) ?c.HFONT {
+    var ncm: c.NONCLIENTMETRICSW = .{};
+    if (!c.SystemParametersInfoForDpi(
+        c.SPI_GETNONCLIENTMETRICS,
+        @sizeOf(c.NONCLIENTMETRICSW),
+        &ncm,
+        0,
+        dpi,
+    ).toBool()) return null;
+    ncm.lfMessageFont.lfHeight = -scale(font_size, dpi);
+    return c.CreateFontIndirectW(&ncm.lfMessageFont);
+}
+
+fn measure(hwnd: c.HWND, text: [:0]const u16, dpi: c.UINT) c.POINT {
+    var rect: c.RECT = .{};
+    if (c.GetDC(hwnd)) |hdc| {
+        defer _ = c.ReleaseDC(hwnd, hdc);
+        const font = createFont(dpi);
+        defer if (font) |f| {
+            _ = c.DeleteObject(f);
+        };
+        const old = if (font) |f| c.SelectObject(hdc, f) else null;
+        defer if (old) |o| {
+            _ = c.SelectObject(hdc, o);
+        };
+        _ = c.DrawTextW(
+            hdc,
+            text.ptr,
+            @intCast(text.len),
+            &rect,
+            c.DT_SINGLELINE | c.DT_NOPREFIX | c.DT_CALCRECT,
+        );
+    }
+    return .{
+        .x = rect.right - rect.left + 2 * scale(padding_x, dpi),
+        .y = rect.bottom - rect.top + 2 * scale(padding_y, dpi),
+    };
+}
+
+fn paint(self: *Overlay, hwnd: c.HWND) void {
+    var ps: c.PAINTSTRUCT = .{};
+    const hdc = c.BeginPaint(hwnd, &ps) orelse return;
+    defer _ = c.EndPaint(hwnd, &ps);
+    var rect: c.RECT = .{};
+    _ = c.GetClientRect(hwnd, &rect);
+    if (c.CreateSolidBrush(self.background)) |brush| {
+        defer _ = c.DeleteObject(brush);
+        _ = c.FillRect(hdc, &rect, brush);
+    }
+
+    const text = self.text orelse return;
+    const dpi = c.GetDpiForWindow(hwnd);
+    const font = createFont(dpi);
+    defer if (font) |f| {
+        _ = c.DeleteObject(f);
+    };
+    const old = if (font) |f| c.SelectObject(hdc, f) else null;
+    defer if (old) |o| {
+        _ = c.SelectObject(hdc, o);
+    };
+    _ = c.SetBkMode(hdc, c.TRANSPARENT);
+    _ = c.SetTextColor(hdc, self.foreground);
+    rect.left += scale(padding_x, dpi);
+    rect.right -= scale(padding_x, dpi);
+    _ = c.DrawTextW(
+        hdc,
+        text.ptr,
+        @intCast(text.len),
+        &rect,
+        c.DT_SINGLELINE | c.DT_VCENTER | c.DT_NOPREFIX | c.DT_END_ELLIPSIS,
+    );
+}
+
+pub fn wndProc(
+    hwnd: c.HWND,
+    msg: c.UINT,
+    wparam: c.WPARAM,
+    lparam: c.LPARAM,
+) callconv(.winapi) c.LRESULT {
+    if (msg == c.WM_NCCREATE) {
+        const cs: *const c.CREATESTRUCTW = @ptrFromInt(@as(usize, @bitCast(lparam)));
+        _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, @bitCast(@intFromPtr(cs.lpCreateParams)));
+        return c.DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    switch (msg) {
+        // Let the surface below us handle the mouse.
+        c.WM_NCHITTEST => return c.HTTRANSPARENT,
+        c.WM_ERASEBKGND => return 1,
+        c.WM_PAINT => {
+            const ptr: usize = @bitCast(c.GetWindowLongPtrW(hwnd, c.GWLP_USERDATA));
+            if (ptr != 0) {
+                const self: *Overlay = @ptrFromInt(ptr);
+                self.paint(hwnd);
+                return 0;
+            }
+        },
+        else => {},
+    }
+    return c.DefWindowProcW(hwnd, msg, wparam, lparam);
+}

@@ -12,4 +12,9 @@ pub const key = @import("win32/key.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());
+
+    // Files with tests that nothing above references.
+    _ = @import("win32/backdrop.zig");
+    _ = @import("win32/CommandPalette.zig");
+    _ = @import("win32/SplitView.zig");
 }
