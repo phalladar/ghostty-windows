@@ -11,6 +11,11 @@ const log = std.log.scoped(.win32);
 /// Width of the resize strip along the edges that can be dragged, at 96 dpi.
 const grip_size = 4;
 
+/// A timer on the message window that moves the sliding window.
+pub const timer_id: c.UINT_PTR = 0x6703;
+const frame_ms = 10;
+const MONITOR_DEFAULTTONULL: c.DWORD = 0;
+
 pub const State = struct {
     /// Not part of `App.windows`.
     window: ?*Window = null,
@@ -19,6 +24,16 @@ pub const State = struct {
     previous: ?c.HWND = null,
     /// Size after a manual resize, valid for the same work area.
     resized: ?struct { work: c.RECT, size: Size } = null,
+    slide: ?Slide = null,
+};
+
+const Slide = struct {
+    from: c.POINT,
+    to: c.POINT,
+    start_ms: u64,
+    duration_ms: u64,
+    /// Hide the window at the end.
+    hide: bool,
 };
 
 const Size = struct { width: i32, height: i32 };
@@ -50,6 +65,10 @@ pub fn show(app: *App) void {
     };
     const hwnd = window.hwnd orelse return;
 
+    // Turn around from where it is if it was still sliding out.
+    const from: ?c.POINT = if (state.slide != null) topLeft(hwnd) else null;
+    stopSlide(app);
+
     // Move first, so that the size below uses the dpi of the right monitor.
     var info: c.MONITORINFO = .{};
     if (c.GetMonitorInfoW(monitor, &info).toBool()) {
@@ -77,6 +96,11 @@ pub fn show(app: *App) void {
     state.previous = previous;
     state.visible = true;
     if (window.activeSurface()) |surface| surface.created_ms = c.GetTickCount64();
+    if (topLeft(hwnd)) |to| {
+        if (from orelse outside(app, hwnd)) |start| {
+            if (startSlide(app, start, to, false)) move(hwnd, start);
+        }
+    }
     _ = c.ShowWindow(hwnd, c.SW_SHOW);
     _ = c.SetForegroundWindow(hwnd);
     _ = c.UpdateWindow(hwnd);
@@ -99,8 +123,116 @@ pub fn hide(app: *App, restore: bool) void {
             if (prev != hwnd and c.IsWindowVisible(prev).toBool()) _ = c.SetForegroundWindow(prev);
         }
     }
-    _ = c.ShowWindow(hwnd, c.SW_HIDE);
     log.debug("quick terminal hidden", .{});
+    // Without a terminal it is about to be destroyed.
+    if (window.tabs.items.len > 0) {
+        if (topLeft(hwnd)) |from| {
+            if (outside(app, hwnd)) |to| {
+                if (startSlide(app, from, to, true)) return;
+            }
+        }
+    }
+    stopSlide(app);
+    _ = c.ShowWindow(hwnd, c.SW_HIDE);
+}
+
+fn topLeft(hwnd: c.HWND) ?c.POINT {
+    var rect: c.RECT = .{};
+    if (!c.GetWindowRect(hwnd, &rect).toBool()) return null;
+    return .{ .x = rect.left, .y = rect.top };
+}
+
+fn move(hwnd: c.HWND, pt: c.POINT) void {
+    _ = c.SetWindowPos(
+        hwnd,
+        null,
+        pt.x,
+        pt.y,
+        0,
+        0,
+        c.SWP_NOSIZE | c.SWP_NOZORDER | c.SWP_NOACTIVATE,
+    );
+}
+
+/// Where the window slides in from and out to. Null if another monitor is
+/// there, because the window would show on it.
+fn outside(app: *App, hwnd: c.HWND) ?c.POINT {
+    const monitor = c.MonitorFromWindow(hwnd, c.MONITOR_DEFAULTTONEAREST) orelse return null;
+    var info: c.MONITORINFO = .{};
+    if (!c.GetMonitorInfoW(monitor, &info).toBool()) return null;
+    var rect: c.RECT = .{};
+    if (!c.GetWindowRect(hwnd, &rect).toBool()) return null;
+    const size: Size = .{ .width = rect.right - rect.left, .height = rect.bottom - rect.top };
+    const pos = app.config.@"quick-terminal-position";
+    const end = origin(pos, info.rcWork, size);
+    const screen = info.rcMonitor;
+    const mid: c.POINT = .{
+        .x = @divTrunc(screen.left + screen.right, 2),
+        .y = @divTrunc(screen.top + screen.bottom, 2),
+    };
+    const start: c.POINT, const beside: c.POINT = switch (pos) {
+        .top => .{ .{ .x = end.x, .y = info.rcWork.top - size.height }, .{ .x = mid.x, .y = screen.top - 1 } },
+        .bottom => .{ .{ .x = end.x, .y = screen.bottom }, .{ .x = mid.x, .y = screen.bottom } },
+        .left => .{ .{ .x = info.rcWork.left - size.width, .y = end.y }, .{ .x = screen.left - 1, .y = mid.y } },
+        .right => .{ .{ .x = info.rcWork.right, .y = end.y }, .{ .x = screen.right, .y = mid.y } },
+        // macOS starts this one a little below its place.
+        .center => return .{ .x = end.x, .y = info.rcWork.top + size.width - size.height },
+    };
+    if (c.MonitorFromPoint(beside, MONITOR_DEFAULTTONULL) != null) return null;
+    return start;
+}
+
+fn startSlide(app: *App, from: c.POINT, to: c.POINT, hiding: bool) bool {
+    stopSlide(app);
+    const seconds = app.config.@"quick-terminal-animation-duration";
+    if (!(seconds > 0)) return false;
+    if (c.SetTimer(app.msg_hwnd orelse return false, timer_id, frame_ms, null) == 0) return false;
+    app.quick.slide = .{
+        .from = from,
+        .to = to,
+        .start_ms = c.GetTickCount64(),
+        .duration_ms = @intFromFloat(@min(seconds, 60) * 1000),
+        .hide = hiding,
+    };
+    return true;
+}
+
+fn stopSlide(app: *App) void {
+    if (app.quick.slide == null) return;
+    app.quick.slide = null;
+    if (app.msg_hwnd) |hwnd| _ = c.KillTimer(hwnd, timer_id);
+}
+
+/// Jump to the end of the slide.
+pub fn finishSlide(app: *App) void {
+    const slide = app.quick.slide orelse return;
+    stopSlide(app);
+    const window = app.quick.window orelse return;
+    const hwnd = window.hwnd orelse return;
+    move(hwnd, slide.to);
+    if (slide.hide) _ = c.ShowWindow(hwnd, c.SW_HIDE);
+}
+
+pub fn tick(app: *App) void {
+    const slide = app.quick.slide orelse return;
+    const elapsed = c.GetTickCount64() -| slide.start_ms;
+    if (elapsed >= slide.duration_ms) return finishSlide(app);
+    const window = app.quick.window orelse return stopSlide(app);
+    const hwnd = window.hwnd orelse return stopSlide(app);
+    const t = @as(f64, @floatFromInt(elapsed)) / @as(f64, @floatFromInt(slide.duration_ms));
+    move(hwnd, .{ .x = between(slide.from.x, slide.to.x, t), .y = between(slide.from.y, slide.to.y, t) });
+}
+
+/// Starts slowly, close to the ease-in curve on macOS.
+fn between(from: i32, to: i32, t: f64) i32 {
+    const done = std.math.pow(f64, t, 1.7);
+    return from + @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(to - from)) * done)));
+}
+
+test "quick terminal slide" {
+    try std.testing.expectEqual(-400, between(-400, 0, 0));
+    try std.testing.expectEqual(0, between(-400, 0, 1));
+    try std.testing.expect(between(-400, 0, 0.5) < -200);
 }
 
 /// Hide after losing focus, unless it went to a dialog of the quick terminal.
@@ -131,6 +263,7 @@ pub fn resized(app: *App, window: *Window) void {
 
 pub fn dpiChanged(app: *App, window: *Window) void {
     if (!app.quick.visible or window.fullscreen_saved != null) return;
+    stopSlide(app);
     const hwnd = window.hwnd orelse return;
     place(app, window, c.MonitorFromWindow(hwnd, c.MONITOR_DEFAULTTONEAREST) orelse return);
 }

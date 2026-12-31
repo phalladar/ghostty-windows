@@ -336,6 +336,9 @@ fn messageWndProc(
         c.WM_TIMER => if (wparam == undopkg.timer_id) {
             undopkg.expire(self);
             return 0;
+        } else if (wparam == quickpkg.timer_id) {
+            quickpkg.tick(self);
+            return 0;
         } else if (wparam == quit_timer_id) {
             log.debug("quit timer expired", .{});
             self.disarmQuitTimer();
@@ -731,7 +734,7 @@ pub fn performAction(
 
         .ring_bell => {
             const surface = targetSurface(target) orelse return false;
-            surface.window.ringBell();
+            surface.window.ringBell(surface);
         },
 
         .toggle_maximize => {
@@ -814,6 +817,11 @@ pub fn performAction(
             surface.inspector.refresh();
         },
 
+        .export_terminal_io => {
+            const surface = targetSurface(target) orelse return false;
+            return dialogs.requestExport(surface, value.contents);
+        },
+
         .toggle_command_palette => {
             const surface = targetSurface(target) orelse return false;
             return surface.window.palette.toggle(surface.window);
@@ -854,7 +862,7 @@ pub fn performAction(
 
         .command_finished => {
             const surface = targetSurface(target) orelse return false;
-            taskbarpkg.commandFinished(surface.window, value);
+            taskbarpkg.commandFinished(surface, value);
         },
 
         .float_window => {

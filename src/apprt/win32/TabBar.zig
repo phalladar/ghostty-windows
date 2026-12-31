@@ -7,6 +7,7 @@ const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
 const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
+const clipboard = @import("clipboard.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -139,6 +140,15 @@ pub fn updateFont(self: *TabBar) void {
     if (!c.SystemParametersInfoForDpi(c.SPI_GETNONCLIENTMETRICS, @sizeOf(c.NONCLIENTMETRICSW), &ncm, 0, dpi).toBool()) {
         log.warn("unable to read non-client metrics for tab bar font", .{});
         return;
+    }
+    const app = self.window().app;
+    if (app.config.@"window-title-font-family") |family| face: {
+        const wide = clipboard.utf16FromUtf8(app.core_app.alloc, family) catch break :face;
+        defer app.core_app.alloc.free(wide);
+        const max = ncm.lfCaptionFont.lfFaceName.len - 1;
+        if (wide.len > max) break :face;
+        ncm.lfCaptionFont.lfFaceName = @splat(0);
+        @memcpy(ncm.lfCaptionFont.lfFaceName[0..wide.len], wide);
     }
     const font = c.CreateFontIndirectW(&ncm.lfCaptionFont) orelse return;
     if (self.font) |old| _ = c.DeleteObject(old);

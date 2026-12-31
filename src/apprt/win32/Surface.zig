@@ -59,6 +59,9 @@ key_overlay: Overlay = .{},
 readonly_overlay: Overlay = .{},
 search: Search = .{},
 scrollbar: Scrollbar = .{},
+bell_overlay: Overlay = .{},
+/// Text waiting for a file name from the user.
+export_text: ?[]const u8 = null,
 inspector: Inspector = .{},
 link_url: ?[]const u8 = null,
 key_sequence: std.ArrayList(u8) = .empty,
@@ -192,6 +195,8 @@ fn destroy(self: *Surface) void {
     self.link_overlay.deinit(alloc);
     self.key_overlay.deinit(alloc);
     self.readonly_overlay.deinit(alloc);
+    self.bell_overlay.deinit(alloc);
+    if (self.export_text) |v| alloc.free(v);
     if (self.link_url) |v| alloc.free(v);
     self.key_sequence.deinit(alloc);
     for (self.key_tables.items) |v| alloc.free(v);
@@ -354,6 +359,15 @@ pub fn setDimmed(self: *Surface, dimmed: bool) void {
     self.dim_overlay.cover(hwnd, self.app.instance);
 }
 
+/// Show or hide the border of `bell-features = border`.
+pub fn setBellBorder(self: *Surface, on: bool) void {
+    if (!on) return self.bell_overlay.hide();
+    const hwnd = self.hwnd orelse return;
+    self.bell_overlay.background = 0x00CCFF;
+    self.bell_overlay.setAlpha(128);
+    self.bell_overlay.frame(hwnd, self.app.instance, Overlay.scale(3, c.GetDpiForWindow(hwnd)));
+}
+
 fn showLabel(self: *Surface, overlay: *Overlay, text: []const u8, anchor: Overlay.Anchor) void {
     const hwnd = self.hwnd orelse return;
     const config = &self.app.config;
@@ -365,6 +379,7 @@ fn showLabel(self: *Surface, overlay: *Overlay, text: []const u8, anchor: Overla
 /// Move the overlays that depend on our size.
 fn layoutOverlays(self: *Surface) void {
     if (self.dimmed) self.setDimmed(true);
+    if (self.bell_overlay.visible()) self.setBellBorder(true);
     self.showLinkPreview();
     self.showKeyState();
     self.setReadonly(self.readonly);
@@ -981,6 +996,7 @@ fn keyMessage(
 ) c.LRESULT {
     const sys_down = msg == c.WM_SYSKEYDOWN;
     if (sys_down) self.sys_char_passthrough = false;
+    if (sys_down or msg == c.WM_KEYDOWN) self.setBellBorder(false);
     if (!self.initialized) return c.DefWindowProcW(hwnd, msg, wparam, lparam);
 
     const vk: c.UINT = @truncate(wparam & 0xFFFF);
@@ -1151,6 +1167,7 @@ pub fn wndProc(
         c.WM_SETFOCUS => {
             self.search.focused = false;
             self.inspector.focused = false;
+            self.setBellBorder(false);
             self.focusChanged(true);
             self.window.surfaceFocused(self);
             return 0;
@@ -1163,6 +1180,10 @@ pub fn wndProc(
 
         WM_GHOSTTY_FOCUS => {
             self.applyFocus();
+            return 0;
+        },
+        dialogs.WM_GHOSTTY_EXPORT => {
+            dialogs.exportText(self);
             return 0;
         },
         dialogs.WM_GHOSTTY_PROMPT_TITLE => {

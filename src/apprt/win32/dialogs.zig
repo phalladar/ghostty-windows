@@ -13,6 +13,7 @@ const log = std.log.scoped(.win32);
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
 
 pub const WM_GHOSTTY_PROMPT_TITLE = c.WM_APP + 0x60;
+pub const WM_GHOSTTY_EXPORT = c.WM_APP + 0x62;
 
 const IDOK: c_int = 1;
 const IDCANCEL: c_int = 2;
@@ -367,6 +368,90 @@ const Template = struct {
 pub fn requestPromptTitle(surface: *Surface, kind: apprt.action.PromptTitle) bool {
     const hwnd = surface.hwnd orelse return false;
     return c.PostMessageW(hwnd, WM_GHOSTTY_PROMPT_TITLE, @intCast(@backingInt(kind)), 0).toBool();
+}
+
+const OpenFileName = extern struct {
+    lStructSize: c.DWORD = @sizeOf(OpenFileName),
+    hwndOwner: ?c.HWND = null,
+    hInstance: ?c.HINSTANCE = null,
+    lpstrFilter: ?c.LPCWSTR = null,
+    lpstrCustomFilter: ?[*]u16 = null,
+    nMaxCustFilter: c.DWORD = 0,
+    nFilterIndex: c.DWORD = 0,
+    lpstrFile: [*]u16,
+    nMaxFile: c.DWORD,
+    lpstrFileTitle: ?[*]u16 = null,
+    nMaxFileTitle: c.DWORD = 0,
+    lpstrInitialDir: ?c.LPCWSTR = null,
+    lpstrTitle: ?c.LPCWSTR = null,
+    flags: c.DWORD = 0,
+    nFileOffset: u16 = 0,
+    nFileExtension: u16 = 0,
+    lpstrDefExt: ?c.LPCWSTR = null,
+    lCustData: c.LONG_PTR = 0,
+    lpfnHook: ?*const anyopaque = null,
+    lpTemplateName: ?c.LPCWSTR = null,
+    pvReserved: ?*anyopaque = null,
+    dwReserved: c.DWORD = 0,
+    flagsEx: c.DWORD = 0,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(OpenFileName) == 152);
+}
+
+const OFN_OVERWRITEPROMPT: c.DWORD = 0x2;
+const OFN_NOCHANGEDIR: c.DWORD = 0x8;
+const OFN_PATHMUSTEXIST: c.DWORD = 0x800;
+
+extern "comdlg32" fn GetSaveFileNameW(ofn: *OpenFileName) callconv(.winapi) c.BOOL;
+
+/// Ask for a file to save the text to. The dialog opens later, because the
+/// inspector asks for this in the middle of drawing.
+pub fn requestExport(surface: *Surface, text: []const u8) bool {
+    const hwnd = surface.hwnd orelse return false;
+    const alloc = surface.app.core_app.alloc;
+    const copy = alloc.dupe(u8, text) catch return false;
+    if (surface.export_text) |v| alloc.free(v);
+    surface.export_text = copy;
+    return c.PostMessageW(hwnd, WM_GHOSTTY_EXPORT, 0, 0).toBool();
+}
+
+pub fn exportText(surface: *Surface) void {
+    const alloc = surface.app.core_app.alloc;
+    const text = surface.export_text orelse return;
+    surface.export_text = null;
+    defer alloc.free(text);
+
+    var path: [1024:0]u16 = @splat(0);
+    const name = L("ghostty-terminal-io.txt");
+    @memcpy(path[0..name.len], name);
+    var ofn: OpenFileName = .{
+        .hwndOwner = surface.window.hwnd,
+        .lpstrFilter = L("Text (*.txt)\x00*.txt\x00All files (*.*)\x00*.*\x00"),
+        .lpstrFile = &path,
+        .nMaxFile = path.len,
+        .lpstrTitle = L("Export Terminal IO Events"),
+        .flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST,
+        .lpstrDefExt = L("txt"),
+    };
+    // This runs a message loop, so the surface may be gone when it returns.
+    if (!GetSaveFileNameW(&ofn).toBool()) return;
+    writeFile(alloc, std.mem.sliceTo(&path, 0), text) catch |err| {
+        log.err("failed to export terminal IO events err={}", .{err});
+    };
+}
+
+fn writeFile(alloc: Allocator, wide: []const u16, text: []const u8) !void {
+    const path = try std.unicode.utf16LeToUtf8Alloc(alloc, wide);
+    defer alloc.free(path);
+    const io = global.io();
+    const file = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer file.close(io);
+    var buf: [4096]u8 = undefined;
+    var writer = file.writer(io, &buf);
+    try writer.interface.writeAll(text);
+    try writer.end();
 }
 
 pub fn promptTitle(surface: *Surface, kind: apprt.action.PromptTitle) void {

@@ -15,6 +15,10 @@ const font_size = 12;
 const padding_x = 8;
 const padding_y = 5;
 
+const RGN_DIFF: c_int = 4;
+extern "gdi32" fn CombineRgn(dst: c.HRGN, a: c.HRGN, b: ?c.HRGN, mode: c_int) callconv(.winapi) c_int;
+extern "user32" fn SetWindowRgn(hwnd: c.HWND, region: ?c.HRGN, redraw: c.BOOL) callconv(.winapi) c_int;
+
 hwnd: ?c.HWND = null,
 text: ?[:0]u16 = null,
 background: c.COLORREF = 0,
@@ -93,6 +97,23 @@ pub fn cover(self: *Overlay, parent: c.HWND, instance: ?c.HINSTANCE) void {
     );
     _ = c.InvalidateRect(hwnd, null, .FALSE);
     // The first paint is lost if it waits in the queue.
+    _ = c.UpdateWindow(hwnd);
+}
+
+/// Cover only the edges of the parent, `width` pixels wide.
+pub fn frame(self: *Overlay, parent: c.HWND, instance: ?c.HINSTANCE, width: i32) void {
+    const hwnd = self.ensure(parent, instance) orelse return;
+    var rect: c.RECT = .{};
+    _ = c.GetClientRect(parent, &rect);
+    const region = c.CreateRectRgn(0, 0, rect.right, rect.bottom) orelse return;
+    if (c.CreateRectRgn(width, width, rect.right - width, rect.bottom - width)) |inner| {
+        defer _ = c.DeleteObject(inner);
+        _ = CombineRgn(region, region, inner, RGN_DIFF);
+    }
+    // The window owns the region from here on.
+    _ = SetWindowRgn(hwnd, region, .FALSE);
+    _ = c.SetWindowPos(hwnd, null, 0, 0, rect.right, rect.bottom, c.SWP_NOACTIVATE | c.SWP_SHOWWINDOW);
+    _ = c.InvalidateRect(hwnd, null, .FALSE);
     _ = c.UpdateWindow(hwnd);
 }
 

@@ -214,6 +214,7 @@ pub fn activeSurface(self: *const Window) ?*Surface {
 }
 
 pub fn configChanged(self: *Window, chrome: Chrome) void {
+    self.tab_bar.updateFont();
     self.applyChrome(chrome);
     self.updateDimming();
     self.updateBackdrop();
@@ -1058,12 +1059,13 @@ fn sendMci(alloc: std.mem.Allocator, command: []const u8) !void {
     return error.MciFailed;
 }
 
-pub fn ringBell(self: *Window) void {
+pub fn ringBell(self: *Window, surface: *Surface) void {
     if (self.parking) return;
     const hwnd = self.hwnd orelse return;
     const features = self.app.config.@"bell-features";
     if (features.system) _ = c.MessageBeep(c.MB_OK);
     if (features.audio) self.playBell() catch |err| log.warn("error playing bell audio err={}", .{err});
+    if (features.border) surface.setBellBorder(true);
     if (c.GetForegroundWindow() == hwnd) return;
     if (features.attention) {
         const info: c.FLASHWINFO = .{
@@ -1125,6 +1127,7 @@ pub fn toggleDecorations(self: *Window) void {
 }
 
 pub fn toggleFullscreen(self: *Window) void {
+    if (self.quick) quickpkg.finishSlide(self.app);
     const hwnd = self.hwnd orelse return;
     if (self.fullscreen_saved) |saved| {
         self.fullscreen_saved = null;
