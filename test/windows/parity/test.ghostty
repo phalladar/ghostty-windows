@@ -1,0 +1,6 @@
+font-size = 13
+window-width = 100
+window-height = 30
+confirm-close-surface = false
+quit-after-last-window-closed = true
+vt-window-resize-allowed = true
