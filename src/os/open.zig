@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const build_config = @import("../build_config.zig");
 const apprt = @import("../apprt.zig");
 const global = @import("../global.zig");
+const homedir = @import("homedir.zig");
 const windows = @import("windows.zig");
 
 const log = std.log.scoped(.@"os-open");
@@ -87,7 +88,9 @@ test "macOS untrusted links have no generic opener fallback" {
 
 const windows_path_max = 4096;
 
-const WindowsOsc8Error = error{
+/// Why a link from terminal output isn't opened directly. The apprt can ask
+/// the user about an unsupported scheme, the others are never opened.
+pub const WindowsLinkError = error{
     UnsafeCharacter,
     MalformedURL,
     UnsupportedScheme,
@@ -97,30 +100,50 @@ const WindowsOsc8Error = error{
 };
 
 const windows_unsafe_extensions = [_][]const u8{
-    "exe",  "bat",       "cmd",         "com",               "lnk",    "ps1",
-    "psm1", "vbs",       "vbe",         "js",                "jse",    "wsf",
-    "wsh",  "msi",       "msp",         "scr",               "pif",    "cpl",
-    "hta",  "msc",       "reg",         "url",               "scf",    "inf",
-    "jar",  "appref-ms", "application", "settingcontent-ms", "gadget",
+    "exe",  "bat",        "cmd",         "com",               "lnk",          "ps1",
+    "psm1", "vbs",        "vbe",         "js",                "jse",          "wsf",
+    "wsh",  "msi",        "msp",         "scr",               "pif",          "cpl",
+    "hta",  "msc",        "reg",         "url",               "scf",          "inf",
+    "jar",  "appref-ms",  "application", "settingcontent-ms", "gadget",       "py",
+    "pyw",  "pyc",        "pyz",         "rb",                "pl",           "sh",
+    "bash", "php",        "chm",         "xll",               "website",      "msix",
+    "appx", "msixbundle", "appxbundle",  "iso",               "img",          "vhd",
+    "vhdx", "library-ms", "search-ms",   "jnlp",              "diagcab",      "ps1xml",
+    "psc1", "wsc",        "sct",         "shb",               "appinstaller",
 };
 
-fn openWindows(kind: apprt.action.OpenUrl.Kind, url: []const u8) !void {
+/// Open a target, unless it comes from terminal output and isn't safe.
+pub fn openWindows(kind: apprt.action.OpenUrl.Kind, url: []const u8) !void {
     var path_buf: [windows_path_max:0]u16 = undefined;
-    const path: ?[:0]const u16 = if (kind == .osc8)
-        windowsOsc8Target(url, &path_buf) catch |err| {
-            log.warn("refusing to open OSC 8 link err={} url={s}", .{ err, url });
-            return error.UnsafeOSC8Link;
-        }
-    else
-        null;
+    const path: ?[:0]const u16 = switch (kind) {
+        .text, .html => null,
+        .osc8, .unknown => target: {
+            const result = if (kind == .osc8 or hasScheme(url))
+                windowsUrlTarget(url, &path_buf)
+            else
+                windowsPlainPathTarget(url, &path_buf);
+            break :target result catch |err| {
+                log.warn("not opening link err={} url={s}", .{ err, url });
+                return err;
+            };
+        },
+    };
 
     const alloc = global.alloc();
     const target: [:0]u16 = if (path) |p|
         try alloc.dupeSentinel(u16, p, 0)
     else
         try std.unicode.utf8ToUtf16LeAllocZ(alloc, url);
-    errdefer alloc.free(target);
+    try startShellExecute(target);
+}
 
+/// Open a link with an unsupported scheme that the user has confirmed.
+pub fn openWindowsConfirmed(url: []const u8) !void {
+    try startShellExecute(try std.unicode.utf8ToUtf16LeAllocZ(global.alloc(), url));
+}
+
+fn startShellExecute(target: [:0]u16) !void {
+    errdefer global.alloc().free(target);
     // The core calls this with the renderer lock held, and ShellExecuteW
     // pumps messages until the handler starts, so it must not run here.
     const thread = try std.Thread.spawn(.{}, shellExecuteThread, .{target});
@@ -151,16 +174,16 @@ fn shellExecuteThread(target: [:0]u16) void {
     log.debug("opened target={f}", .{std.unicode.fmtUtf16Le(target)});
 }
 
-fn windowsOsc8Target(
+fn windowsUrlTarget(
     url: []const u8,
     buf: *[windows_path_max:0]u16,
-) WindowsOsc8Error!?[:0]const u16 {
-    for (url) |b| if (b < 0x20 or b == 0x7F) return error.UnsafeCharacter;
+) WindowsLinkError!?[:0]const u16 {
+    try checkCharacters(url);
+    if (!hasScheme(url)) return error.MalformedURL;
 
     const colon = std.mem.indexOfScalar(u8, url, ':') orelse return error.MalformedURL;
     const scheme = url[0..colon];
     const rest = url[colon + 1 ..];
-    if (scheme.len == 0) return error.MalformedURL;
 
     if (std.ascii.eqlIgnoreCase(scheme, "http") or
         std.ascii.eqlIgnoreCase(scheme, "https"))
@@ -185,7 +208,7 @@ fn windowsOsc8Target(
 fn windowsFileTarget(
     rest: []const u8,
     buf: *[windows_path_max:0]u16,
-) WindowsOsc8Error![:0]const u16 {
+) WindowsLinkError![:0]const u16 {
     if (!std.mem.startsWith(u8, rest, "//")) return error.MalformedURL;
     if (std.mem.indexOfAny(u8, rest, "?#") != null) return error.MalformedURL;
     const after = rest[2..];
@@ -231,11 +254,89 @@ fn windowsFileTarget(
     buf[end] = 0;
     const path = buf[0..end :0];
 
+    try checkFile(path, local);
+    return path;
+}
+
+/// Check a plain path that was matched in terminal output.
+fn windowsPlainPathTarget(
+    text: []const u8,
+    buf: *[windows_path_max:0]u16,
+) WindowsLinkError![:0]const u16 {
+    try checkCharacters(text);
+
+    var home_buf: [windows_path_max]u8 = undefined;
+    const expanded = if (std.mem.startsWith(u8, text, "~/") or std.mem.startsWith(u8, text, "~\\")) expanded: {
+        var dir_buf: [windows_path_max]u8 = undefined;
+        var environ_map = global.environMap() catch return error.InaccessibleFile;
+        defer environ_map.deinit();
+        const dir = (homedir.home(global.io(), &environ_map, &dir_buf) catch null) orelse
+            return error.InaccessibleFile;
+        break :expanded std.fmt.bufPrint(&home_buf, "{s}{s}", .{ dir, text[1..] }) catch
+            return error.InaccessibleFile;
+    } else text;
+    if (expanded.len >= windows_path_max) return error.InaccessibleFile;
+
+    var local_buf: [windows_path_max]u8 = undefined;
+    const local = local_buf[0..expanded.len];
+    for (expanded, local) |b, *out| out.* = if (b == '/') '\\' else b;
+
+    if (std.mem.startsWith(u8, local, "\\\\")) {
+        // The files of WSL look like a share but are on this computer.
+        for ([_][]const u8{ "\\\\wsl.localhost\\", "\\\\wsl$\\" }) |prefix| {
+            if (std.ascii.startsWithIgnoreCase(local, prefix)) break;
+        } else return error.RemoteFile;
+    } else if (!std.mem.startsWith(u8, local, "\\") and
+        !(local.len >= 3 and std.ascii.isAlphabetic(local[0]) and local[1] == ':' and local[2] == '\\'))
+    {
+        // The core resolves a relative path that exists. ShellExecuteW would
+        // search for any other.
+        return error.InaccessibleFile;
+    }
+
+    const len = std.unicode.utf8ToUtf16Le(buf, local) catch return error.MalformedURL;
+    buf[len] = 0;
+    const path = buf[0..len :0];
+    try checkFile(path, local);
+    return path;
+}
+
+fn checkFile(path: [:0]const u16, local: []const u8) WindowsLinkError!void {
     const attrs = windows.exp.kernel32.GetFileAttributesW(path.ptr);
     if (attrs == windows.INVALID_FILE_ATTRIBUTES) return error.InaccessibleFile;
-    if (attrs & windows.FILE_ATTRIBUTE_DIRECTORY == 0 and
-        windowsUnsafeExtension(local)) return error.UnsafeFile;
-    return path;
+    if (attrs & windows.FILE_ATTRIBUTE_DIRECTORY != 0) return;
+    // A stream of a file, not a file.
+    if (std.mem.indexOfScalarPos(u8, local, 2, ':') != null) return error.UnsafeFile;
+    if (windowsUnsafeExtension(local)) return error.UnsafeFile;
+}
+
+/// Whether a text starts with the scheme of a URL. A single letter is a drive.
+fn hasScheme(text: []const u8) bool {
+    const colon = std.mem.indexOfScalar(u8, text, ':') orelse return false;
+    if (colon < 2 or !std.ascii.isAlphabetic(text[0])) return false;
+    for (text[0..colon]) |b| switch (b) {
+        'a'...'z', 'A'...'Z', '0'...'9', '+', '-', '.' => {},
+        else => return false,
+    };
+    return true;
+}
+
+fn checkCharacters(text: []const u8) WindowsLinkError!void {
+    const view = std.unicode.Utf8View.init(text) catch return error.UnsafeCharacter;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| if (unsafeLinkCodepoint(cp)) return error.UnsafeCharacter;
+}
+
+/// Characters that are invisible, break the line or reverse the text, the same
+/// as on macOS.
+pub fn unsafeLinkCodepoint(cp: u21) bool {
+    return switch (cp) {
+        0x00...0x1F, 0x7F...0x9F => true,
+        0x061C, 0x200B...0x200F, 0x202A...0x202E, 0x2066...0x2069 => true,
+        0x2028...0x2029 => true,
+        0x2060, 0xFEFF => true,
+        else => false,
+    };
 }
 
 fn windowsUnsafeExtension(path: []const u8) bool {
@@ -256,20 +357,20 @@ test "windows OSC 8 link safety" {
     const testing = std.testing;
     var buf: [windows_path_max:0]u16 = undefined;
 
-    try testing.expectEqual(null, try windowsOsc8Target("https://example.com/a", &buf));
-    try testing.expectEqual(null, try windowsOsc8Target("mailto:a@example.com", &buf));
-    try testing.expectError(error.MalformedURL, windowsOsc8Target("https:relative", &buf));
-    try testing.expectError(error.UnsafeCharacter, windowsOsc8Target("https://a\x1b.com", &buf));
-    try testing.expectError(error.UnsupportedScheme, windowsOsc8Target("ms-msdt:/id", &buf));
-    try testing.expectError(error.UnsupportedScheme, windowsOsc8Target("C:\\Windows", &buf));
-    try testing.expectError(error.RemoteFile, windowsOsc8Target("file://server/share/a.txt", &buf));
-    try testing.expectError(error.MalformedURL, windowsOsc8Target("file:///C:/Windows?x", &buf));
-    try testing.expectError(error.UnsafeFile, windowsOsc8Target("file:///C:/Windows/System32/cmd.exe", &buf));
-    try testing.expectError(error.UnsafeFile, windowsOsc8Target("file:///C:/Windows/System32/cmd%2EEXE", &buf));
-    try testing.expectError(error.UnsafeFile, windowsOsc8Target("file:///C:/a.txt:b.exe", &buf));
-    try testing.expectError(error.InaccessibleFile, windowsOsc8Target("file:///C:/definitely-not-here.txt", &buf));
-    try testing.expect((try windowsOsc8Target("file:///C:/Windows", &buf)) != null);
-    try testing.expect((try windowsOsc8Target("file://localhost/C:/Windows/", &buf)) != null);
+    try testing.expectEqual(null, try windowsUrlTarget("https://example.com/a", &buf));
+    try testing.expectEqual(null, try windowsUrlTarget("mailto:a@example.com", &buf));
+    try testing.expectError(error.MalformedURL, windowsUrlTarget("https:relative", &buf));
+    try testing.expectError(error.UnsafeCharacter, windowsUrlTarget("https://a\x1b.com", &buf));
+    try testing.expectError(error.UnsupportedScheme, windowsUrlTarget("ms-msdt:/id", &buf));
+    try testing.expectError(error.MalformedURL, windowsUrlTarget("C:\\Windows", &buf));
+    try testing.expectError(error.RemoteFile, windowsUrlTarget("file://server/share/a.txt", &buf));
+    try testing.expectError(error.MalformedURL, windowsUrlTarget("file:///C:/Windows?x", &buf));
+    try testing.expectError(error.UnsafeFile, windowsUrlTarget("file:///C:/Windows/System32/cmd.exe", &buf));
+    try testing.expectError(error.UnsafeFile, windowsUrlTarget("file:///C:/Windows/System32/cmd%2EEXE", &buf));
+    try testing.expectError(error.UnsafeFile, windowsUrlTarget("file:///C:/a.txt:b.exe", &buf));
+    try testing.expectError(error.InaccessibleFile, windowsUrlTarget("file:///C:/definitely-not-here.txt", &buf));
+    try testing.expect((try windowsUrlTarget("file:///C:/Windows", &buf)) != null);
+    try testing.expect((try windowsUrlTarget("file://localhost/C:/Windows/", &buf)) != null);
 
     try testing.expect(windowsUnsafeExtension("C:\\x\\run.Bat. "));
     try testing.expect(!windowsUnsafeExtension("C:\\x.exe\\notes.txt"));
@@ -302,4 +403,32 @@ fn openThread(io: std.Io, exe_: std.process.Child) void {
         }
     }
     _ = exe.wait(io) catch {};
+}
+
+test "windows plain path link safety" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    var buf: [windows_path_max:0]u16 = undefined;
+
+    _ = try windowsPlainPathTarget("C:\\Windows", &buf);
+    _ = try windowsPlainPathTarget("C:/Windows/", &buf);
+    try testing.expectError(error.UnsafeFile, windowsPlainPathTarget("C:\\Windows\\System32\\cmd.exe", &buf));
+    try testing.expectError(error.InaccessibleFile, windowsPlainPathTarget("C:\\definitely-not-here.txt", &buf));
+    try testing.expectError(error.InaccessibleFile, windowsPlainPathTarget("cmd", &buf));
+    try testing.expectError(error.InaccessibleFile, windowsPlainPathTarget("src/main.zig", &buf));
+    try testing.expectError(error.RemoteFile, windowsPlainPathTarget("\\\\server\\share\\a.txt", &buf));
+    try testing.expectError(error.RemoteFile, windowsPlainPathTarget("//?/C:/Windows", &buf));
+    try testing.expectError(error.UnsafeCharacter, windowsPlainPathTarget("C:\\Win\u{202E}dows", &buf));
+}
+
+test "link scheme" {
+    const testing = std.testing;
+    try testing.expect(hasScheme("https://example.com"));
+    try testing.expect(hasScheme("ms-settings:display"));
+    try testing.expect(!hasScheme("C:\\Windows"));
+    try testing.expect(!hasScheme("src/main.zig:12"));
+    try testing.expect(!hasScheme("\\\\server\\share"));
+    try testing.expect(!hasScheme(":a"));
+    try testing.expect(!hasScheme("a"));
 }

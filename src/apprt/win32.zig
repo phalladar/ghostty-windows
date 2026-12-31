@@ -25,6 +25,7 @@ test {
     _ = @import("win32/Progress.zig");
     _ = @import("win32/TabMenu.zig");
     _ = @import("win32/Overlay.zig");
+    _ = @import("win32/links.zig");
     _ = @import("win32/TabOverview.zig");
     _ = @import("win32/undo.zig");
     _ = @import("win32/Window.zig");

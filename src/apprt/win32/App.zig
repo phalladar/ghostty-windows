@@ -23,6 +23,7 @@ const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
 const dialogs = @import("dialogs.zig");
 const ipcpkg = @import("ipc.zig");
+const linkspkg = @import("links.zig");
 const hotkeyspkg = @import("hotkeys.zig");
 const quickpkg = @import("quick.zig");
 const undopkg = @import("undo.zig");
@@ -70,6 +71,7 @@ ipc: ipcpkg.Server = .{},
 hotkeys: hotkeyspkg.State = .{},
 quick: quickpkg.State = .{},
 undo: undopkg.State = .{},
+link: ?linkspkg.Pending = null,
 state: statepkg.State = .{},
 
 pub fn init(
@@ -291,6 +293,7 @@ pub fn run(self: *App) !void {
 
 pub fn terminate(self: *App) void {
     self.quitting = true;
+    linkspkg.deinit(self);
     undopkg.deinit(self);
     self.destroyAllWindows();
     if (self.quick.window) |window| window.destroy();
@@ -356,6 +359,10 @@ fn messageWndProc(
         },
         WM_GHOSTTY_CONFIG_ERRORS => {
             self.showConfigErrors();
+            return 0;
+        },
+        linkspkg.WM_GHOSTTY_LINK => {
+            linkspkg.show(self);
             return 0;
         },
         WM_GHOSTTY_CONFIRM_QUIT => {
@@ -816,6 +823,8 @@ pub fn performAction(
             const surface = targetSurface(target) orelse return false;
             return surface.window.resetSize();
         },
+
+        .open_url => linkspkg.open(self, if (targetSurface(target)) |s| s.window else null, value),
 
         .copy_title_to_clipboard => {
             const surface = targetSurface(target) orelse return false;
