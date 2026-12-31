@@ -22,6 +22,7 @@ const CommandPalette = @import("CommandPalette.zig");
 const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
 const dialogs = @import("dialogs.zig");
+const accessibility = @import("accessibility.zig");
 const ipcpkg = @import("ipc.zig");
 const linkspkg = @import("links.zig");
 const hotkeyspkg = @import("hotkeys.zig");
@@ -807,6 +808,11 @@ pub fn performAction(
         .mouse_shape => {
             const surface = targetSurface(target) orelse return false;
             surface.setMouseShape(value);
+        },
+
+        .selection_changed => {
+            const surface = targetSurface(target) orelse return false;
+            accessibility.selectionChanged(surface);
         },
 
         .color_change => {

@@ -62,6 +62,8 @@ config, logs, crash reports, known issues), the "Windows" sections of
 | Tabs show their shortcut and a button that ends the zoom of a split; a double click renames them. The labels for read-only and keys can be clicked, the one for keys can be dragged to the top | done | `TabBar.zig`, `Surface.zig` |
 | Links from terminal output: programs are blocked, links for other apps need a confirmation, for matched text too, not only OSC 8 | done | `links.zig`, `os/open.zig` |
 | The tab bar, and the title bar with `window-theme = ghostty`, follow a background that a program sets (OSC 11) | done | `Window.zig`, `TabBar.zig` |
+| A click that moves the focus to another split is not sent to the program | done | `Surface.zig` |
+| Screen readers can read the terminal (UI Automation text) | done | `accessibility.zig` |
 | Notifications belong to a terminal: clicking one goes there, its focus takes it back, none for the focused one | done; they go through the notification area icon, not WinRT, so they are gone after 10 s instead of staying | `taskbar.zig` |
 | Border that fades in and out around a terminal picked in the command palette, fading bell border, message when the renderer fails | done; the message needs a real driver failure to see | `Overlay.zig`, `Surface.zig` |
 | Terminal inspector below its terminal (`ctrl+shift+i`), draggable divider, `export_terminal_io` | done; drawn at 30 fps on the main thread | `Inspector.zig` |

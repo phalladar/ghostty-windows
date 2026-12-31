@@ -17,6 +17,7 @@ const droppkg = @import("drop.zig");
 const c = @import("c.zig");
 const clipboard = @import("clipboard.zig");
 const key = @import("key.zig");
+const accessibility = @import("accessibility.zig");
 const dialogs = @import("dialogs.zig");
 const ime = @import("ime.zig");
 const Overlay = @import("Overlay.zig");
@@ -70,6 +71,12 @@ key_overlay: Overlay = .{},
 /// The label for keys was moved to the top.
 key_top: bool = false,
 label_press: ?LabelPress = null,
+/// Set while a click also activates the window.
+activating: bool = false,
+/// The left button was used to focus us, so its release is skipped too.
+focus_click: bool = false,
+/// Only exists once a screen reader asked for it.
+accessibility: ?*accessibility.Provider = null,
 readonly_overlay: Overlay = .{},
 search: Search = .{},
 scrollbar: Scrollbar = .{},
@@ -256,6 +263,7 @@ fn destroy(self: *Surface) void {
     if (self.hwnd) |hwnd| {
         self.hwnd = null;
         self.drop_target.revoke(hwnd);
+        accessibility.deinit(self, hwnd);
         _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
         _ = c.DestroyWindow(hwnd);
     }
@@ -997,6 +1005,18 @@ fn mouseLeave(self: *Surface) void {
     };
 }
 
+/// A click that only moves the focus inside of the active window isn't for
+/// the program, as on macOS.
+fn focusClick(self: *Surface, hwnd: c.HWND) bool {
+    const activating = self.activating;
+    self.activating = false;
+    self.focus_click = false;
+    if (activating or self.mouse_buttons != 0 or c.GetFocus() == hwnd) return false;
+    _ = c.SetFocus(hwnd);
+    self.focus_click = true;
+    return true;
+}
+
 fn mouseButton(
     self: *Surface,
     state: input.MouseButtonState,
@@ -1464,6 +1484,16 @@ pub fn wndProc(
             return 0;
         },
 
+        c.WM_GETOBJECT => if (accessibility.getObject(self, hwnd, wparam, lparam)) |result| return result,
+
+        accessibility.WM_GHOSTTY_SELECTION => {
+            accessibility.raiseSelectionChanged(self);
+            return 0;
+        },
+
+        // Sent for a click before it activates the window.
+        c.WM_MOUSEACTIVATE => self.activating = c.GetForegroundWindow() != self.window.hwnd,
+
         WM_GHOSTTY_FOCUS => {
             self.applyFocus();
             return 0;
@@ -1497,12 +1527,17 @@ pub fn wndProc(
 
         c.WM_LBUTTONDOWN => {
             if (self.pressLabel(hwnd, lparam)) return 0;
+            if (self.focusClick(hwnd)) return 0;
             self.mouseButton(.press, .left, wparam, lparam);
             return 0;
         },
 
         c.WM_LBUTTONUP => {
             if (self.releaseLabel(hwnd, lparam)) return 0;
+            if (self.focus_click) {
+                self.focus_click = false;
+                return 0;
+            }
             self.mouseButton(.release, .left, wparam, lparam);
             return 0;
         },
