@@ -202,6 +202,7 @@ fn write(arena: Allocator, app: *App, reason: Reason) !void {
     if (reason == .crash and app.state.written == hash) return;
     const path = try filePath(arena, app);
     const io = global.io();
+    if (ownedByOther(arena, path)) return;
     if (std.fs.path.dirname(path)) |dir| try std.Io.Dir.cwd().createDirPath(io, dir);
     // Replace the file at once, so that a crash can't leave half of it.
     const temp = try std.fmt.allocPrint(arena, "{s}.{d}.tmp", .{ path, winos.GetCurrentProcessId() });
@@ -223,6 +224,19 @@ fn write(arena: Allocator, app: *App, reason: Reason) !void {
     }
     app.state.written = if (reason == .crash) hash else null;
     log.debug("saved window state windows={}", .{windows.items.len});
+}
+
+/// Whether the file has the windows of another process that still runs.
+fn ownedByOther(arena: Allocator, path: []const u8) bool {
+    const io = global.io();
+    const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch return false;
+    defer file.close(io);
+    const text = compat_file.readToEndAlloc(file, arena, max_file_size) catch return false;
+    const saved = std.json.parseFromSliceLeaky(Saved, arena, text, .{
+        .ignore_unknown_fields = true,
+    }) catch return false;
+    const owner = saved.owner orelse return false;
+    return owner.id != winos.GetCurrentProcessId() and owner.running();
 }
 
 fn saveWindow(arena: Allocator, window: *Window) !?SavedWindow {
