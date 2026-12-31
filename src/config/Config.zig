@@ -2369,7 +2369,7 @@ keybind: Keybinds = .{},
 ///    On Linux, the handle is only shown when there are two or
 ///    more splits present.
 ///
-///    On macOS, the handle is only hidden when there's one split
+///    On macOS and Windows, the handle is only hidden when there's one split
 ///    in **fullscreen** mode, otherwise it's shown when hovered.
 ///
 ///  - `never`

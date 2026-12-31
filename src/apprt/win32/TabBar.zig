@@ -529,6 +529,13 @@ fn floatTo(self: *TabBar, pt: c.POINT) void {
 }
 
 fn windowUnder(app: *App, pt: c.POINT, skip: c.HWND) ?*Window {
+    const top = topUnder(pt, skip) orelse return null;
+    for (app.windows.items) |w| if (w.hwnd == top) return w;
+    return null;
+}
+
+/// The window below the mouse, of any program.
+pub fn topUnder(pt: c.POINT, skip: ?c.HWND) ?c.HWND {
     var next = c.GetTopWindow(null);
     while (next) |h| : (next = c.GetWindow(h, c.GW_HWNDNEXT)) {
         if (h == skip) continue;
@@ -539,8 +546,7 @@ fn windowUnder(app: *App, pt: c.POINT, skip: c.HWND) ?*Window {
         if (c.DwmGetWindowAttribute(h, c.DWMWA_CLOAKED, &cloaked, @sizeOf(c.DWORD)) == 0 and cloaked != 0) continue;
         var r: c.RECT = .{};
         if (!c.GetWindowRect(h, &r).toBool() or !contains(r, pt.x, pt.y)) continue;
-        for (app.windows.items) |w| if (w.hwnd == h) return w;
-        return null;
+        return h;
     }
     return null;
 }

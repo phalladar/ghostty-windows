@@ -13,6 +13,7 @@ const TabBar = @import("TabBar.zig");
 const Overlay = @import("Overlay.zig");
 const Search = @import("Search.zig");
 const Scrollbar = @import("Scrollbar.zig");
+const SplitHandle = @import("SplitHandle.zig");
 const Inspector = @import("Inspector.zig");
 const TabOverview = @import("TabOverview.zig");
 const statepkg = @import("state.zig");
@@ -36,6 +37,7 @@ pub const tab_bar_class_name = L("GhosttyTabBar");
 pub const overlay_class_name = L("GhosttyOverlay");
 pub const search_class_name = L("GhosttySearch");
 pub const scrollbar_class_name = L("GhosttyScrollbar");
+pub const split_handle_class_name = L("GhosttySplitHandle");
 pub const inspector_class_name = L("GhosttyInspector");
 pub const overview_class_name = L("GhosttyTabOverview");
 pub const palette_class_name = L("GhosttyCommandPalette");
@@ -220,6 +222,15 @@ fn registerClasses(instance: ?c.HINSTANCE) !void {
     if (c.RegisterClassExW(&scrollbar_wc) == 0) return error.RegisterClassFailed;
     errdefer _ = c.UnregisterClassW(scrollbar_class_name, instance);
 
+    const split_handle_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = SplitHandle.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = split_handle_class_name,
+    };
+    if (c.RegisterClassExW(&split_handle_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(split_handle_class_name, instance);
+
     const inspector_wc: c.WNDCLASSEXW = .{
         .style = c.CS_OWNDC,
         .lpfnWndProc = Inspector.wndProc,
@@ -252,6 +263,7 @@ fn unregisterClasses(instance: ?c.HINSTANCE) void {
     _ = c.UnregisterClassW(palette_class_name, instance);
     _ = c.UnregisterClassW(overview_class_name, instance);
     _ = c.UnregisterClassW(inspector_class_name, instance);
+    _ = c.UnregisterClassW(split_handle_class_name, instance);
     _ = c.UnregisterClassW(scrollbar_class_name, instance);
     _ = c.UnregisterClassW(search_class_name, instance);
     _ = c.UnregisterClassW(overlay_class_name, instance);

@@ -20,6 +20,7 @@ const dialogs = @import("dialogs.zig");
 const ime = @import("ime.zig");
 const Overlay = @import("Overlay.zig");
 const Progress = @import("Progress.zig");
+const SplitHandle = @import("SplitHandle.zig");
 const Search = @import("Search.zig");
 const Scrollbar = @import("Scrollbar.zig");
 const Inspector = @import("Inspector.zig");
@@ -72,6 +73,9 @@ health_overlay: Overlay = .{},
 healthy: bool = true,
 progress: Progress = .{},
 exit_overlay: Overlay = .{},
+split_handle: SplitHandle = .{},
+/// Where a dragged terminal would go.
+drop_overlay: Overlay = .{},
 exit_info: ?apprt.surface.Message.ChildExited = null,
 /// Height of the bar about the exit, which hides while the mouse is there.
 exit_height: i32 = 0,
@@ -227,6 +231,8 @@ fn destroy(self: *Surface) void {
     self.health_overlay.deinit(alloc);
     self.progress.deinit(alloc);
     self.exit_overlay.deinit(alloc);
+    self.split_handle.deinit();
+    self.drop_overlay.deinit(alloc);
     if (self.export_text) |v| alloc.free(v);
     if (self.drop_text) |v| alloc.free(v);
     if (self.link_url) |v| alloc.free(v);
@@ -364,6 +370,7 @@ pub fn setVisible(self: *Surface, visible: bool) void {
     self.core_surface.occlusionCallback(visible) catch |err| {
         log.warn("error in occlusion callback err={}", .{err});
     };
+    self.split_handle.update(self);
 }
 
 pub fn refresh(self: *Surface) void {
@@ -546,6 +553,7 @@ fn layoutOverlays(self: *Surface) void {
     self.setReadonly(self.readonly);
     self.search.layout();
     self.scrollbar.layout();
+    self.split_handle.update(self);
 }
 
 /// The window that gets the keyboard when our terminal window is activated.
@@ -806,6 +814,7 @@ pub fn setMouseShape(self: *Surface, shape: terminal.MouseShape) void {
 pub fn setMouseVisibility(self: *Surface, visible: bool) void {
     self.mouse_hidden = !visible;
     if (self.mouse_tracking) _ = c.SetCursor(self.currentCursor());
+    if (self.initialized) self.split_handle.update(self);
 }
 
 fn currentCursor(self: *const Surface) ?c.HCURSOR {
@@ -856,6 +865,7 @@ fn mouseMove(self: *Surface, wparam: c.WPARAM, lparam: c.LPARAM) void {
     if (!self.initialized) return;
     if (self.mouse_buttons == 0) self.scrollbar.hover(self, x);
     self.hoverExitBar(y);
+    self.split_handle.update(self);
     self.core_surface.cursorPosCallback(pos, mouseMods(wparam)) catch |err| {
         log.warn("error in cursor pos callback err={}", .{err});
     };
@@ -1359,6 +1369,7 @@ pub fn wndProc(
         c.WM_MOUSELEAVE => {
             self.mouseLeave();
             self.hoverExitBar(null);
+            self.split_handle.update(self);
             return 0;
         },
 

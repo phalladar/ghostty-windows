@@ -541,6 +541,8 @@ fn park(self: *Window, tree: *const SplitView.Tree, keep: ?*const SplitView.Tree
     while (it.next()) |entry| {
         const surface = entry.view;
         if (keep) |k| if (k.locate(surface) != null) continue;
+        // It moved to another window.
+        if (surface.window != self) continue;
         surface.window = parking;
         const h = surface.hwnd orelse continue;
         _ = c.ShowWindow(h, c.SW_HIDE);
@@ -920,6 +922,18 @@ fn takeTab(self: *Window, index: usize) Tab {
     return tab;
 }
 
+/// Take a tab out. Without tabs the window closes.
+pub fn removeTab(self: *Window, index: usize) Tab {
+    if (self.tabs.items.len > 1) return self.takeTab(index);
+    self.cancelDrag();
+    self.split_view.clear();
+    const tab = self.tabs.orderedRemove(index);
+    self.active = 0;
+    if (self.quick) quickpkg.hide(self.app, true);
+    if (self.hwnd) |hwnd| _ = c.DestroyWindow(hwnd);
+    return tab;
+}
+
 /// Close the window without asking.
 pub fn closeNow(self: *Window) void {
     const hwnd = self.hwnd orelse return;
@@ -955,12 +969,7 @@ pub fn closeSurface(self: *Window, surface: *Surface) void {
 
     const alloc = self.app.core_app.alloc;
     const handle = tab.tree.locate(surface) orelse return;
-    const next: *Surface = if (tab.focused != surface) tab.focused else next: {
-        const h = (tab.tree.goto(alloc, handle, .previous) catch null) orelse
-            (tab.tree.goto(alloc, handle, .next) catch null) orelse
-            break :next tab.focused;
-        break :next tab.tree.nodes[h.idx()].leaf;
-    };
+    const next = nextFocused(alloc, tab, handle, surface);
     const tree = tab.tree.remove(alloc, handle) catch |err| {
         log.warn("error removing split err={}", .{err});
         return;
@@ -977,6 +986,90 @@ pub fn closeSurface(self: *Window, surface: *Surface) void {
     self.retireTree(id, old, old_focused);
     self.tab_bar.invalidate();
     self.refreshTitle();
+}
+
+/// The terminal that gets the focus when one goes away.
+fn nextFocused(alloc: std.mem.Allocator, tab: *Tab, handle: SplitView.Handle, surface: *Surface) *Surface {
+    if (tab.focused != surface) return tab.focused;
+    const h = (tab.tree.goto(alloc, handle, .previous) catch null) orelse
+        (tab.tree.goto(alloc, handle, .next) catch null) orelse
+        return tab.focused;
+    return tab.tree.nodes[h.idx()].leaf;
+}
+
+/// Move a terminal next to another one, which can be in another window.
+pub fn moveSplit(self: *Window, surface: *Surface, target: *Surface, direction: SplitView.Direction) !void {
+    if (surface == target) return;
+    const app = self.app;
+    const alloc = app.core_app.alloc;
+    const other = target.window;
+    const from = self.tabIndex(surface) orelse return;
+    const to = other.tabIndex(target) orelse return;
+    const source = &self.tabs.items[from];
+    const dest = &other.tabs.items[to];
+    var single = try SplitView.Tree.init(alloc, surface);
+    defer single.deinit();
+
+    if (source == dest) {
+        var rest = try source.tree.remove(alloc, source.tree.locate(surface) orelse return);
+        defer rest.deinit();
+        const handle = rest.locate(target) orelse return;
+        const tree = try rest.split(alloc, handle, direction, 0.5, &single);
+        const id = source.id;
+        const old = self.swapTree(from, tree, surface);
+        undopkg.register(app, .{ .tree = .{ .tab = id, .tree = old.tree, .focused = old.focused } });
+        return;
+    }
+
+    const handle = dest.tree.locate(target) orelse return;
+    var tree = try dest.tree.split(alloc, handle, direction, 0.5, &single);
+    errdefer tree.deinit();
+    const side = try self.sideWithout(source, surface);
+    undopkg.move(app, side, .{ .tree = .{ .tab = dest.id, .tree = tree, .focused = surface } });
+}
+
+/// Move a split to a new window of the same size with its corner at a point.
+pub fn detachSplit(self: *Window, surface: *Surface, pt: c.POINT) !void {
+    const hwnd = self.hwnd orelse return;
+    const alloc = self.app.core_app.alloc;
+    const tab = &self.tabs.items[self.tabIndex(surface) orelse return];
+    if (!tab.tree.isSplit()) return;
+
+    const bar = if (self.app.config.@"window-show-tab-bar" == .always) self.tab_bar.height() else 0;
+    const size = outerSize(hwnd, surface.size.width, surface.size.height + @as(u32, @intCast(bar)));
+    var x = pt.x;
+    var y = pt.y;
+    var info: c.MONITORINFO = .{};
+    if (c.MonitorFromPoint(pt, c.MONITOR_DEFAULTTONEAREST)) |monitor| {
+        if (c.GetMonitorInfoW(monitor, &info).toBool()) {
+            x = @max(info.rcWork.left, @min(x, info.rcWork.right - size.x));
+            y = @max(info.rcWork.top, @min(y, info.rcWork.bottom - size.y));
+        }
+    }
+
+    var single = try SplitView.Tree.init(alloc, surface);
+    errdefer single.deinit();
+    const side = try self.sideWithout(tab, surface);
+    undopkg.move(self.app, side, .{ .create = .{
+        .window = 0,
+        .saved = .{ .tab = .{ .id = 0, .tree = single, .focused = surface }, .index = 0 },
+        .shell = .{
+            .placement = .{
+                .showCmd = c.SW_SHOWNORMAL,
+                .rcNormalPosition = .{ .left = x, .top = y, .right = x + size.x, .bottom = y + size.y },
+            },
+            .size_limit = .{ .min_width = 0, .min_height = 0, .max_width = 0, .max_height = 0 },
+        },
+    } });
+}
+
+/// What becomes of a tab when a terminal leaves it.
+fn sideWithout(self: *Window, tab: *Tab, surface: *Surface) !undopkg.Side {
+    if (!tab.tree.isSplit()) return .{ .remove = tab.id };
+    const alloc = self.app.core_app.alloc;
+    const handle = tab.tree.locate(surface) orelse return error.SurfaceNotFound;
+    const next = nextFocused(alloc, tab, handle, surface);
+    return .{ .tree = .{ .tab = tab.id, .tree = try tab.tree.remove(alloc, handle), .focused = next } };
 }
 
 fn replaceTree(self: *Window, tab: *Tab, tree: SplitView.Tree) void {

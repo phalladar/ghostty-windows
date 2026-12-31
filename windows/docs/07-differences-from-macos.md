@@ -23,6 +23,7 @@ else that differs is a bug.
 | `font-size` is 12 instead of 13 | Ghostty's default outside macOS |
 | Closing the last window ends Ghostty, unless a global shortcut or a quick terminal needs it. Its undo steps are lost | What Windows users expect. `quit-after-last-window-closed` changes it |
 | Starting Ghostty again opens a new window instead of only showing the old one | As on Linux, see `gtk-single-instance` |
+| The mouse shows four arrows on the handle of a split, not a hand | Windows has no hand for dragging |
 | Tab colors are in a submenu with names, not a row of circles | The usual form of a Windows menu |
 
 ## Not the same yet

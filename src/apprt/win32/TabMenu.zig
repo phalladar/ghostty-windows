@@ -92,7 +92,7 @@ pub const Color = enum(u8) {
 };
 
 /// How much of a pixel is in a circle that fills a square, up to 255.
-fn coverage(x: i32, y: i32, size: i32) u32 {
+pub fn coverage(x: i32, y: i32, size: i32) u32 {
     const samples = 4;
     const radius = size * samples;
     var inside: u32 = 0;
@@ -136,7 +136,7 @@ const MENUITEMINFOW = extern struct {
     hbmpItem: ?c.HBITMAP = null,
 };
 
-const BITMAPINFOHEADER = extern struct {
+pub const BITMAPINFOHEADER = extern struct {
     biSize: c.DWORD = 40,
     biWidth: i32,
     biHeight: i32,
@@ -152,7 +152,7 @@ const BITMAPINFOHEADER = extern struct {
 
 extern "user32" fn SetMenuItemInfoW(menu: c.HMENU, item: c.UINT, by_position: c.BOOL, info: *const MENUITEMINFOW) callconv(.winapi) c.BOOL;
 extern "gdi32" fn SetPixelV(hdc: c.HDC, x: c_int, y: c_int, color: c.COLORREF) callconv(.winapi) c.BOOL;
-extern "gdi32" fn CreateDIBSection(
+pub extern "gdi32" fn CreateDIBSection(
     hdc: ?c.HDC,
     info: *const BITMAPINFOHEADER,
     usage: c.UINT,

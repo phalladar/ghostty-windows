@@ -58,6 +58,7 @@ config, logs, crash reports, known issues), the "Windows" sections of
 | Taskbar progress (OSC 9;4), notifications as tray balloons, `command_finished`, `float_window`, `toggle_visibility`                        | done (P4-06)                                                      | `taskbar.zig`                 |
 | Context menu of a tab (close, close others, move, rename) and tab colors, which are saved and also shown in the command palette | done | `TabMenu.zig` |
 | Progress bar at the top of a terminal (OSC 9;4), bar at the bottom when its program ended | done | `Progress.zig`, `Surface.zig` |
+| Handle at the top of a terminal (`drag-handle`) that drags it next to another one, to another window or to a new one, with undo | done | `SplitHandle.zig`, `undo.zig`, `Window.zig` |
 | Notifications belong to a terminal: clicking one goes there, its focus takes it back, none for the focused one | done; they go through the notification area icon, not WinRT, so they are gone after 10 s instead of staying | `taskbar.zig` |
 | Border that fades in and out around a terminal picked in the command palette, fading bell border, message when the renderer fails | done; the message needs a real driver failure to see | `Overlay.zig`, `Surface.zig` |
 | Terminal inspector below its terminal (`ctrl+shift+i`), draggable divider, `export_terminal_io` | done; drawn at 30 fps on the main thread | `Inspector.zig` |

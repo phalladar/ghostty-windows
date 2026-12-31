@@ -25,11 +25,33 @@ pub const State = struct {
 /// A closed tab and the position it had.
 pub const Saved = struct { tab: Window.Tab, index: usize };
 
+/// A split tree that a tab gets.
+pub const Tree = struct { tab: u64, tree: SplitView.Tree, focused: *Surface };
+
+/// What becomes of a tab when a terminal moves from or to it.
+pub const Side = union(enum) {
+    tree: Tree,
+    /// The terminal was the only one in the tab.
+    remove: u64,
+    /// Make the tab, in a new window if that window is gone.
+    create: struct { window: u64, saved: Saved, shell: Window.Shell },
+
+    fn tab(self: Side) u64 {
+        return switch (self) {
+            .tree => |v| v.tab,
+            .remove => |id| id,
+            .create => 0,
+        };
+    }
+};
+
 /// What to do on undo or redo. Windows and tabs are referenced by id, because
 /// they may be gone by then.
 pub const Op = union(enum) {
     /// Put back an earlier split tree.
-    tree: struct { tab: u64, tree: SplitView.Tree, focused: *Surface },
+    tree: Tree,
+    /// Move a terminal from one tab to another.
+    move: struct { from: Side, to: Side },
     restore_tabs: struct { window: u64, tabs: std.ArrayList(Saved), shell: Window.Shell },
     restore_window: struct { tabs: std.ArrayList(Window.Tab), active: usize, shell: Window.Shell },
     /// Close restored tabs or windows again. Can be undone.
@@ -113,9 +135,12 @@ fn apply(app: *App, op_: Op) !void {
     switch (op) {
         .tree => |v| {
             const found = findTab(app, v.tab) orelse return free(alloc, op);
+            if (usedElsewhere(app, &v.tree, .{ v.tab, v.tab })) return free(alloc, op);
             const old = found.window.swapTree(found.index, v.tree, v.focused);
             register(app, .{ .tree = .{ .tab = v.tab, .tree = old.tree, .focused = old.focused } });
         },
+
+        .move => |v| move(app, v.from, v.to),
 
         .restore_tabs => |*v| {
             defer free(alloc, op);
@@ -190,6 +215,84 @@ fn apply(app: *App, op_: Op) !void {
     }
 }
 
+/// Move a terminal between tabs, and register how to move it back. Takes
+/// ownership of the trees.
+pub fn move(app: *App, from: Side, to: Side) void {
+    tryMove(app, from, to) catch |err| {
+        log.warn("error moving terminal err={}", .{err});
+        free(app.core_app.alloc, .{ .move = .{ .from = from, .to = to } });
+    };
+}
+
+fn tryMove(app: *App, from: Side, to: Side) !void {
+    // Check everything first, because we can't stop halfway.
+    const tabs: [2]u64 = .{ from.tab(), to.tab() };
+    const source = findTab(app, from.tab()) orelse return error.TabNotFound;
+    switch (from) {
+        .tree => |v| if (usedElsewhere(app, &v.tree, tabs)) return error.TerminalMoved,
+        // Others that came later would go with it.
+        .remove => if (source.window.tabs.items[source.index].tree.isSplit()) return error.TabNotEmpty,
+        .create => unreachable,
+    }
+
+    // The new place comes first, so that the terminal is never without one.
+    var target: *Window = undefined;
+    const back_from: Side = switch (to) {
+        .tree => |v| side: {
+            const found = findTab(app, v.tab) orelse return error.TabNotFound;
+            if (usedElsewhere(app, &v.tree, tabs)) return error.TerminalMoved;
+            target = found.window;
+            const old = target.swapTree(found.index, v.tree, v.focused);
+            break :side .{ .tree = .{ .tab = v.tab, .tree = old.tree, .focused = old.focused } };
+        },
+        .create => |v| side: {
+            if (usedElsewhere(app, &v.saved.tab.tree, tabs)) return error.TerminalMoved;
+            if (findWindow(app, v.window)) |window| {
+                target = window;
+                break :side .{ .remove = try window.insertTab(v.saved.tab, v.saved.index, true) };
+            }
+            target = try Window.restore(app, &.{v.saved.tab}, 0, v.shell);
+            break :side .{ .remove = target.tabs.items[0].id };
+        },
+        .remove => unreachable,
+    };
+
+    const old_place = findTab(app, from.tab()).?;
+    const window = old_place.window;
+    const back_to: Side = switch (from) {
+        .tree => |v| side: {
+            const old = window.swapTree(old_place.index, v.tree, v.focused);
+            break :side .{ .tree = .{ .tab = v.tab, .tree = old.tree, .focused = old.focused } };
+        },
+        .remove => |id| side: {
+            const window_id = window.id;
+            const shell = window.shell();
+            forgetTab(app, id);
+            const removed = window.removeTab(old_place.index);
+            break :side .{ .create = .{
+                .window = window_id,
+                .saved = .{ .tab = removed, .index = old_place.index },
+                .shell = shell,
+            } };
+        },
+        .create => unreachable,
+    };
+    target.bringForward();
+    register(app, .{ .move = .{ .from = back_from, .to = back_to } });
+}
+
+/// Whether a terminal of a tree is open in a tab other than these.
+fn usedElsewhere(app: *App, tree: *const SplitView.Tree, tabs: [2]u64) bool {
+    var it = tree.iterator();
+    while (it.next()) |entry| {
+        const window = entry.view.window;
+        const index = window.tabIndex(entry.view) orelse continue;
+        const id = window.tabs.items[index].id;
+        if (std.mem.indexOfScalar(u64, &tabs, id) == null) return true;
+    }
+    return false;
+}
+
 /// Close without keeping anything for an undo.
 fn discard(app: *App, window: *Window, tabs: ?[]const u64) void {
     const mode = app.undo.mode;
@@ -206,6 +309,7 @@ pub fn forgetTab(app: *App, id: u64) void {
         while (i < stack.items.items.len) {
             const drop = switch (stack.items.items[i].value) {
                 .tree => |v| v.tab == id,
+                .move => |v| v.from.tab() == id or v.to.tab() == id,
                 .discard_tab => |v| v == id,
                 .close_tabs => |*ids| drop: {
                     for (ids.items, 0..) |v, j| if (v == id) {
@@ -295,6 +399,11 @@ fn free(alloc: Allocator, op_: Op) void {
     var op = op_;
     switch (op) {
         .tree => |*v| v.tree.deinit(),
+        .move => |*v| for ([_]*Side{ &v.from, &v.to }) |side| switch (side.*) {
+            .tree => |*t| t.tree.deinit(),
+            .create => |t| Window.freeTab(alloc, t.saved.tab),
+            .remove => {},
+        },
         .restore_tabs => |*v| {
             for (v.tabs.items) |saved| Window.freeTab(alloc, saved.tab);
             v.tabs.deinit(alloc);

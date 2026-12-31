@@ -34,7 +34,7 @@ const border = 3;
 const VK_LEFT: c.WPARAM = 0x25;
 const VK_RIGHT: c.WPARAM = 0x27;
 const COLOR_HIGHLIGHT: c_int = 13;
-const HALFTONE: c_int = 4;
+pub const HALFTONE: c_int = 4;
 const BI_BITFIELDS: c.DWORD = 3;
 
 const capture_timer: c.UINT_PTR = 1;
@@ -42,7 +42,7 @@ const capture_timeout_ms = 250;
 const capture_budget_ms = 100;
 
 /// A BITMAPINFOHEADER and the masks for RGBA.
-const BITMAPINFO = extern struct {
+pub const BITMAPINFO = extern struct {
     biSize: c.DWORD = 40,
     biWidth: i32,
     /// Positive for a picture with the bottom row first.
@@ -58,7 +58,7 @@ const BITMAPINFO = extern struct {
     masks: [3]c.DWORD = .{ 0x000000FF, 0x0000FF00, 0x00FF0000 },
 };
 
-extern "gdi32" fn StretchDIBits(
+pub extern "gdi32" fn StretchDIBits(
     hdc: c.HDC,
     x: c_int,
     y: c_int,
@@ -74,7 +74,7 @@ extern "gdi32" fn StretchDIBits(
     rop: c.DWORD,
 ) callconv(.winapi) c_int;
 extern "user32" fn GetSysColor(index: c_int) callconv(.winapi) c.COLORREF;
-extern "gdi32" fn SetStretchBltMode(hdc: c.HDC, mode: c_int) callconv(.winapi) c_int;
+pub extern "gdi32" fn SetStretchBltMode(hdc: c.HDC, mode: c_int) callconv(.winapi) c_int;
 extern "gdi32" fn StretchBlt(
     dst: c.HDC,
     x: c_int,
@@ -402,7 +402,7 @@ fn dim(pixels: []u8, color: [3]u8, opacity: f32) void {
 }
 
 /// Put premultiplied pixels on an opaque background.
-fn blend(pixels: []u8, bg: [3]u8) void {
+pub fn blend(pixels: []u8, bg: [3]u8) void {
     var i: usize = 0;
     while (i + 4 <= pixels.len) : (i += 4) {
         const rest: u32 = 255 - @as(u32, pixels[i + 3]);
