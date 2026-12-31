@@ -20,6 +20,7 @@ test {
     _ = @import("win32/SplitView.zig");
     _ = @import("win32/state.zig");
     _ = @import("win32/drop.zig");
+    _ = @import("win32/Search.zig");
     _ = @import("win32/TabOverview.zig");
     _ = @import("win32/undo.zig");
     _ = @import("win32/Window.zig");

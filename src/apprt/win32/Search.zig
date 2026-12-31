@@ -1,4 +1,5 @@
-//! The search bar in the top right corner of a surface.
+//! The search bar in a corner of a surface. It starts at the top right and can
+//! be dragged to the others.
 const Search = @This();
 
 const std = @import("std");
@@ -16,6 +17,8 @@ const scale = Overlay.scale;
 
 const debounce_timer_id: c.UINT_PTR = 1;
 const debounce_ms = 300;
+const slide_timer_id: c.UINT_PTR = 2;
+const slide_ms = 200;
 
 // Sizes in device independent pixels.
 const margin = 8;
@@ -25,6 +28,7 @@ const count_width = 58;
 const field_height = 28;
 const button_size = 24;
 const gap = 4;
+const drag_threshold = 4;
 
 surface: ?*Surface = null,
 hwnd: ?c.HWND = null,
@@ -37,8 +41,49 @@ active: bool = false,
 focused: bool = false,
 total: ?usize = null,
 selected: ?usize = null,
+corner: Corner = .top_right,
+drag: ?Drag = null,
+slide: ?Slide = null,
 
 const Button = enum(u8) { next, previous, close };
+
+const Corner = enum {
+    top_left,
+    top_right,
+    bottom_left,
+    bottom_right,
+
+    /// The corner whose quarter of the area has the center of the bar.
+    fn closest(center: c.POINT, area: c.POINT) Corner {
+        const left = center.x * 2 < area.x;
+        if (center.y * 2 < area.y) return if (left) .top_left else .top_right;
+        return if (left) .bottom_left else .bottom_right;
+    }
+
+    /// The position of a bar of this size.
+    fn position(self: Corner, size: c.POINT, area: c.POINT, space: i32) c.POINT {
+        return .{
+            .x = switch (self) {
+                .top_left, .bottom_left => space,
+                .top_right, .bottom_right => @max(0, area.x - size.x - space),
+            },
+            .y = switch (self) {
+                .top_left, .top_right => space,
+                .bottom_left, .bottom_right => @max(0, area.y - size.y - space),
+            },
+        };
+    }
+};
+
+const Drag = struct {
+    /// The pointer on the screen and the bar in the surface at the start.
+    pointer: c.POINT,
+    origin: c.POINT,
+    moved: bool = false,
+};
+
+/// The move to a corner after the bar is let go.
+const Slide = struct { from: c.POINT, start: u64 };
 
 pub fn deinit(self: *Search) void {
     self.active = false;
@@ -88,6 +133,7 @@ fn ensure(self: *Search, surface: *Surface) ?c.HWND {
 pub fn start(self: *Search, surface: *Surface, needle: []const u8) bool {
     const hwnd = self.ensure(surface) orelse return false;
     const field = self.field orelse return false;
+    if (!self.active) self.corner = .top_right;
     self.active = true;
     self.layout();
     _ = c.ShowWindow(hwnd, c.SW_SHOWNA);
@@ -109,6 +155,7 @@ pub fn end(self: *Search) void {
     self.selected = null;
     const hwnd = self.hwnd orelse return;
     _ = c.KillTimer(hwnd, debounce_timer_id);
+    self.stopMoving(hwnd);
     const had_focus = c.GetFocus() == self.field;
     self.focused = false;
     if (self.field) |field| _ = c.SetWindowTextW(field, L(""));
@@ -148,14 +195,15 @@ pub fn layout(self: *Search) void {
         if (old) |v| _ = c.DeleteObject(v);
     }
 
+    self.stopMoving(hwnd);
     const w = scale(2 * padding + text_width + count_width + 3 * (gap + button_size), dpi);
     const h = scale(2 * padding + field_height, dpi);
-    const area: i32 = @intCast(surface.size.width);
+    const pos = self.corner.position(.{ .x = w, .y = h }, surfaceArea(surface), scale(margin, dpi));
     _ = c.SetWindowPos(
         hwnd,
         null,
-        @max(0, area - w - scale(margin, dpi)),
-        scale(margin, dpi),
+        pos.x,
+        pos.y,
         w,
         h,
         c.SWP_NOACTIVATE,
@@ -170,6 +218,96 @@ pub fn layout(self: *Search) void {
         .TRUE,
     );
     self.invalidate();
+}
+
+fn surfaceArea(surface: *const Surface) c.POINT {
+    return .{ .x = @intCast(surface.size.width), .y = @intCast(surface.size.height) };
+}
+
+/// The position of the bar in the surface.
+fn origin(self: *const Search, hwnd: c.HWND) ?c.POINT {
+    const parent = (self.surface orelse return null).hwnd orelse return null;
+    var pt: c.POINT = .{ .x = 0, .y = 0 };
+    if (!c.ClientToScreen(hwnd, &pt).toBool()) return null;
+    if (!c.ScreenToClient(parent, &pt).toBool()) return null;
+    return pt;
+}
+
+fn move(hwnd: c.HWND, pos: c.POINT) void {
+    _ = c.SetWindowPos(hwnd, null, pos.x, pos.y, 0, 0, c.SWP_NOSIZE | c.SWP_NOZORDER | c.SWP_NOACTIVATE);
+}
+
+fn stopMoving(self: *Search, hwnd: c.HWND) void {
+    if (self.slide != null) {
+        self.slide = null;
+        _ = c.KillTimer(hwnd, slide_timer_id);
+    }
+    if (self.drag != null) {
+        // Cleared first because releasing sends WM_CAPTURECHANGED.
+        self.drag = null;
+        _ = c.ReleaseCapture();
+    }
+}
+
+fn beginDrag(self: *Search, hwnd: c.HWND) void {
+    self.stopMoving(hwnd);
+    var pointer: c.POINT = .{ .x = 0, .y = 0 };
+    if (!c.GetCursorPos(&pointer).toBool()) return;
+    self.drag = .{ .pointer = pointer, .origin = self.origin(hwnd) orelse return };
+    _ = c.SetCapture(hwnd);
+}
+
+fn dragTo(self: *Search, hwnd: c.HWND) void {
+    const drag = if (self.drag) |*v| v else return;
+    var pointer: c.POINT = .{ .x = 0, .y = 0 };
+    if (!c.GetCursorPos(&pointer).toBool()) return;
+    const dx = pointer.x - drag.pointer.x;
+    const dy = pointer.y - drag.pointer.y;
+    const limit = scale(drag_threshold, c.GetDpiForWindow(hwnd));
+    if (!drag.moved and @abs(dx) < limit and @abs(dy) < limit) return;
+    drag.moved = true;
+    move(hwnd, .{ .x = drag.origin.x + dx, .y = drag.origin.y + dy });
+}
+
+/// Let go of the bar, which then slides to the closest corner.
+fn endDrag(self: *Search, hwnd: c.HWND) void {
+    const drag = self.drag orelse return;
+    self.stopMoving(hwnd);
+    if (!drag.moved) return;
+    const from = self.origin(hwnd) orelse return self.layout();
+    const surface = self.surface orelse return;
+    var rect: c.RECT = .{};
+    _ = c.GetClientRect(hwnd, &rect);
+    self.corner = .closest(.{
+        .x = from.x + @divTrunc(rect.right, 2),
+        .y = from.y + @divTrunc(rect.bottom, 2),
+    }, surfaceArea(surface));
+    self.slide = .{ .from = from, .start = c.GetTickCount64() };
+    if (c.SetTimer(hwnd, slide_timer_id, 10, null) == 0) self.layout();
+}
+
+fn slideStep(self: *Search, hwnd: c.HWND) void {
+    const slide = self.slide orelse return;
+    const surface = self.surface orelse return;
+    const elapsed = c.GetTickCount64() - slide.start;
+    if (elapsed >= slide_ms) return self.layout();
+    var rect: c.RECT = .{};
+    _ = c.GetClientRect(hwnd, &rect);
+    const to = self.corner.position(
+        .{ .x = rect.right, .y = rect.bottom },
+        surfaceArea(surface),
+        scale(margin, c.GetDpiForWindow(hwnd)),
+    );
+    const left = 1 - @as(f32, @floatFromInt(elapsed)) / slide_ms;
+    move(hwnd, .{
+        .x = to.x + rest(slide.from.x - to.x, left),
+        .y = to.y + rest(slide.from.y - to.y, left),
+    });
+}
+
+/// What is left of a distance. Slows down toward the end.
+fn rest(distance: i32, left: f32) i32 {
+    return @intFromFloat(@round(@as(f32, @floatFromInt(distance)) * left * left));
 }
 
 fn buttonRect(button: Button, dpi: c.UINT) c.RECT {
@@ -252,6 +390,7 @@ fn click(self: *Search, hwnd: c.HWND, lparam: c.LPARAM) void {
         return;
     }
     if (self.field) |field| _ = c.SetFocus(field);
+    self.beginDrag(hwnd);
 }
 
 fn fieldColor(self: *const Search) c.COLORREF {
@@ -377,10 +516,21 @@ pub fn wndProc(
             return 0;
         },
         // Don't let these reach the terminal below.
-        c.WM_RBUTTONDOWN, c.WM_RBUTTONUP, c.WM_LBUTTONUP, c.WM_MOUSEMOVE => return 0,
+        c.WM_RBUTTONDOWN, c.WM_RBUTTONUP => return 0,
+        c.WM_MOUSEMOVE => {
+            self.dragTo(hwnd);
+            return 0;
+        },
+        c.WM_LBUTTONUP, c.WM_CAPTURECHANGED => {
+            self.endDrag(hwnd);
+            return 0;
+        },
         c.WM_TIMER => if (wparam == debounce_timer_id) {
             _ = c.KillTimer(hwnd, debounce_timer_id);
             self.searchNow();
+            return 0;
+        } else if (wparam == slide_timer_id) {
+            self.slideStep(hwnd);
             return 0;
         },
         edit.WM_GHOSTTY_EDIT_KEY => return @intFromBool(self.key(wparam)),
@@ -410,4 +560,18 @@ pub fn wndProc(
         else => {},
     }
     return c.DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+test "search bar corners" {
+    const testing = std.testing;
+    const area: c.POINT = .{ .x = 1000, .y = 600 };
+    const size: c.POINT = .{ .x = 300, .y = 40 };
+    for (std.enums.values(Corner)) |corner| {
+        const pos = corner.position(size, area, 8);
+        const center: c.POINT = .{ .x = pos.x + 150, .y = pos.y + 20 };
+        try testing.expectEqual(corner, Corner.closest(center, area));
+    }
+    try testing.expectEqual(c.POINT{ .x = 692, .y = 552 }, Corner.bottom_right.position(size, area, 8));
+    // A surface that is smaller than the bar.
+    try testing.expectEqual(c.POINT{ .x = 0, .y = 8 }, Corner.top_right.position(size, .{ .x = 100, .y = 30 }, 8));
 }
