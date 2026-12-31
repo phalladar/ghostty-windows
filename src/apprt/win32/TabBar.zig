@@ -130,6 +130,7 @@ fn scale(v: i32, dpi: c.UINT) i32 {
 }
 
 pub fn invalidate(self: *TabBar) void {
+    self.window().overview.refresh();
     if (self.hwnd) |hwnd| _ = c.InvalidateRect(hwnd, null, .FALSE);
 }
 
@@ -207,7 +208,7 @@ const Layout = struct {
     }
 };
 
-fn contains(r: c.RECT, x: i32, y: i32) bool {
+pub fn contains(r: c.RECT, x: i32, y: i32) bool {
     return x >= r.left and x < r.right and y >= r.top and y < r.bottom;
 }
 
@@ -356,7 +357,7 @@ fn line(hdc: c.HDC, color: c.COLORREF, width: c_int, x0: i32, y0: i32, x1: i32, 
     _ = c.LineTo(hdc, x1, y1);
 }
 
-fn cross(hdc: c.HDC, r: c.RECT, color: c.COLORREF, size: i32, plus: bool) void {
+pub fn cross(hdc: c.HDC, r: c.RECT, color: c.COLORREF, size: i32, plus: bool) void {
     const cx = @divTrunc(r.left + r.right, 2);
     const cy = @divTrunc(r.top + r.bottom, 2);
     const half = @divTrunc(size, 2);

@@ -244,7 +244,6 @@ fn supported(action: input.Binding.Action) bool {
         .show_gtk_inspector,
         .show_on_screen_keyboard,
         .toggle_secure_input,
-        .toggle_tab_overview,
         => false,
         else => true,
     };
@@ -278,7 +277,7 @@ fn score(option: Option, query: []const u8) u8 {
 
 /// True if the text contains the query, or the first letters of its words do
 /// in order.
-fn matchesText(value: []const u8, query: []const u8) bool {
+pub fn matchesText(value: []const u8, query: []const u8) bool {
     var start: usize = 0;
     while (start + query.len <= value.len) : (start += 1) {
         if (std.ascii.eqlIgnoreCase(value[start..][0..query.len], query)) return true;

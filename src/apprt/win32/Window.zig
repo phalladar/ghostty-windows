@@ -8,6 +8,7 @@ const CoreSurface = @import("../../Surface.zig");
 const Surface = @import("Surface.zig");
 const TabBar = @import("TabBar.zig");
 const CommandPalette = @import("CommandPalette.zig");
+const TabOverview = @import("TabOverview.zig");
 const SplitView = @import("SplitView.zig");
 const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
@@ -44,6 +45,7 @@ size_limit: apprt.action.SizeLimit = .{
 },
 title_override: ?[:0]const u8 = null,
 palette: CommandPalette = .{},
+overview: TabOverview = .{},
 /// Size from window-width/window-height, in unscaled client pixels.
 initial_size: ?apprt.action.InitialSize = null,
 bell_ringing: bool = false,
@@ -219,6 +221,7 @@ pub fn configChanged(self: *Window, chrome: Chrome) void {
     self.updateDimming();
     self.updateBackdrop();
     self.palette.close();
+    self.overview.close();
 }
 
 pub fn tabIndex(self: *const Window, surface: *const Surface) ?usize {
@@ -252,7 +255,7 @@ fn tabBarVisible(self: *const Window, count: usize) bool {
     };
 }
 
-fn contentRect(self: *const Window, count: usize) c.RECT {
+pub fn contentRect(self: *const Window, count: usize) c.RECT {
     var rect: c.RECT = .{};
     const hwnd = self.hwnd orelse return rect;
     _ = c.GetClientRect(hwnd, &rect);
@@ -268,6 +271,7 @@ pub fn newTab(self: *Window, parent: ?*CoreSurface) void {
         L("Cannot Create New Tab"),
         L("Tabs aren't supported in the Quick Terminal."),
     );
+    self.overview.close();
     const p = parent orelse if (self.activeSurface()) |s| s.core() else null;
     const surface = self.addTab(p, .tab) catch |err| {
         log.warn("error creating tab err={}", .{err});
@@ -321,9 +325,20 @@ fn shouldFocus(self: *const Window, prev: ?*Surface) bool {
     return c.GetForegroundWindow() == hwnd and !c.IsIconic(hwnd).toBool();
 }
 
-fn focusActive(self: *Window) void {
+pub fn focusActive(self: *Window) void {
+    if (self.overview.active) {
+        if (self.overview.field) |field| _ = c.SetFocus(field);
+        return;
+    }
     const surface = self.activeSurface() orelse return;
     if (surface.hwnd) |h| _ = c.SetFocus(h);
+}
+
+/// The child window that gets the keyboard when this window is activated.
+fn focusTarget(self: *const Window) ?c.HWND {
+    if (self.overview.active) return self.overview.field;
+    const surface = self.activeSurface() orelse return null;
+    return surface.focusTarget();
 }
 
 pub fn selectSurface(self: *Window, surface: *Surface) void {
@@ -681,7 +696,7 @@ pub fn surfaceTitleChanged(self: *Window, surface: *Surface) void {
 
 /// Focus the split below the mouse, only if we are the active window.
 pub fn focusFollowsMouse(self: *Window, surface: *Surface) void {
-    if (c.GetForegroundWindow() != self.hwnd or self.palette.active) return;
+    if (c.GetForegroundWindow() != self.hwnd or self.palette.active or self.overview.active) return;
     const child = surface.hwnd orelse return;
     _ = c.SetFocus(child);
 }
@@ -1366,6 +1381,7 @@ fn layout(self: *Window) void {
         }
     }
     self.layoutSplits(content);
+    self.overview.sync();
 }
 
 fn layoutSplits(self: *Window, content: c.RECT) void {
@@ -1427,7 +1443,7 @@ fn placeTab(
         const surface = entry.view;
         const child = surface.hwnd orelse continue;
         const leaf = self.split_view.rectOf(surface);
-        const show = active and leaf != null;
+        const show = active and leaf != null and !self.overview.active;
         const rect = if (minimized) leaf else surface.inspector.place(leaf, show);
         var flags: c.UINT = c.SWP_NOZORDER | c.SWP_NOACTIVATE;
         if (rect == null or minimized) flags |= c.SWP_NOMOVE | c.SWP_NOSIZE;
@@ -1440,7 +1456,7 @@ fn placeTab(
 }
 
 fn syncPresent(self: *Window) void {
-    if (self.active >= self.tabs.items.len) return;
+    if (self.active >= self.tabs.items.len or self.overview.active) return;
     var it = self.tabs.items[self.active].tree.iterator();
     while (it.next()) |entry| {
         if (!entry.view.waitPresented(present_timeout_ms)) {
@@ -1662,9 +1678,7 @@ pub fn wndProc(
         },
 
         c.WM_SETFOCUS => {
-            if (self.activeSurface()) |surface| {
-                if (surface.focusTarget()) |child| _ = c.SetFocus(child);
-            }
+            if (self.focusTarget()) |child| _ = c.SetFocus(child);
             return 0;
         },
 
@@ -1676,11 +1690,9 @@ pub fn wndProc(
             if (!active and self.quick) _ = c.PostMessageW(hwnd, WM_GHOSTTY_QUICK_BLUR, 0, 0);
             if (active and !minimized) {
                 self.clearBell();
-                if (self.activeSurface()) |surface| {
-                    if (surface.focusTarget()) |child| {
-                        _ = c.SetFocus(child);
-                        return 0;
-                    }
+                if (self.focusTarget()) |child| {
+                    _ = c.SetFocus(child);
+                    return 0;
                 }
             }
         },
@@ -1748,6 +1760,7 @@ pub fn wndProc(
             const app = self.app;
             if (self.title_override) |v| app.core_app.alloc.free(v);
             self.palette.deinit(app.core_app.alloc);
+            self.overview.deinit(app.core_app.alloc);
             self.tabs.deinit(app.core_app.alloc);
             self.split_view.deinit(app.core_app.alloc);
             app.removeWindow(self);

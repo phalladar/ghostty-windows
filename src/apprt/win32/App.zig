@@ -14,6 +14,7 @@ const Overlay = @import("Overlay.zig");
 const Search = @import("Search.zig");
 const Scrollbar = @import("Scrollbar.zig");
 const Inspector = @import("Inspector.zig");
+const TabOverview = @import("TabOverview.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
@@ -34,6 +35,7 @@ pub const overlay_class_name = L("GhosttyOverlay");
 pub const search_class_name = L("GhosttySearch");
 pub const scrollbar_class_name = L("GhosttyScrollbar");
 pub const inspector_class_name = L("GhosttyInspector");
+pub const overview_class_name = L("GhosttyTabOverview");
 pub const palette_class_name = L("GhosttyCommandPalette");
 
 const WM_GHOSTTY_TICK = c.WM_APP + 1;
@@ -216,6 +218,15 @@ fn registerClasses(instance: ?c.HINSTANCE) !void {
     if (c.RegisterClassExW(&inspector_wc) == 0) return error.RegisterClassFailed;
     errdefer _ = c.UnregisterClassW(inspector_class_name, instance);
 
+    const overview_wc: c.WNDCLASSEXW = .{
+        .lpfnWndProc = TabOverview.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = overview_class_name,
+    };
+    if (c.RegisterClassExW(&overview_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(overview_class_name, instance);
+
     const palette_wc: c.WNDCLASSEXW = .{
         .lpfnWndProc = CommandPalette.wndProc,
         .hInstance = instance,
@@ -227,6 +238,7 @@ fn registerClasses(instance: ?c.HINSTANCE) !void {
 
 fn unregisterClasses(instance: ?c.HINSTANCE) void {
     _ = c.UnregisterClassW(palette_class_name, instance);
+    _ = c.UnregisterClassW(overview_class_name, instance);
     _ = c.UnregisterClassW(inspector_class_name, instance);
     _ = c.UnregisterClassW(scrollbar_class_name, instance);
     _ = c.UnregisterClassW(search_class_name, instance);
@@ -820,6 +832,11 @@ pub fn performAction(
         .export_terminal_io => {
             const surface = targetSurface(target) orelse return false;
             return dialogs.requestExport(surface, value.contents);
+        },
+
+        .toggle_tab_overview => {
+            const surface = targetSurface(target) orelse return false;
+            return surface.window.overview.toggle(surface.window);
         },
 
         .toggle_command_palette => {
