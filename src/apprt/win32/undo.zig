@@ -135,7 +135,7 @@ fn apply(app: *App, op_: Op) !void {
     switch (op) {
         .tree => |v| {
             const found = findTab(app, v.tab) orelse return free(alloc, op);
-            if (usedElsewhere(app, &v.tree, .{ v.tab, v.tab })) return free(alloc, op);
+            if (usedElsewhere(&v.tree, .{ v.tab, v.tab })) return free(alloc, op);
             const old = found.window.swapTree(found.index, v.tree, v.focused);
             register(app, .{ .tree = .{ .tab = v.tab, .tree = old.tree, .focused = old.focused } });
         },
@@ -229,7 +229,7 @@ fn tryMove(app: *App, from: Side, to: Side) !void {
     const tabs: [2]u64 = .{ from.tab(), to.tab() };
     const source = findTab(app, from.tab()) orelse return error.TabNotFound;
     switch (from) {
-        .tree => |v| if (usedElsewhere(app, &v.tree, tabs)) return error.TerminalMoved,
+        .tree => |v| if (usedElsewhere(&v.tree, tabs)) return error.TerminalMoved,
         // Others that came later would go with it.
         .remove => if (source.window.tabs.items[source.index].tree.isSplit()) return error.TabNotEmpty,
         .create => unreachable,
@@ -240,13 +240,13 @@ fn tryMove(app: *App, from: Side, to: Side) !void {
     const back_from: Side = switch (to) {
         .tree => |v| side: {
             const found = findTab(app, v.tab) orelse return error.TabNotFound;
-            if (usedElsewhere(app, &v.tree, tabs)) return error.TerminalMoved;
+            if (usedElsewhere(&v.tree, tabs)) return error.TerminalMoved;
             target = found.window;
             const old = target.swapTree(found.index, v.tree, v.focused);
             break :side .{ .tree = .{ .tab = v.tab, .tree = old.tree, .focused = old.focused } };
         },
         .create => |v| side: {
-            if (usedElsewhere(app, &v.saved.tab.tree, tabs)) return error.TerminalMoved;
+            if (usedElsewhere(&v.saved.tab.tree, tabs)) return error.TerminalMoved;
             if (findWindow(app, v.window)) |window| {
                 target = window;
                 break :side .{ .remove = try window.insertTab(v.saved.tab, v.saved.index, true) };
@@ -282,7 +282,7 @@ fn tryMove(app: *App, from: Side, to: Side) !void {
 }
 
 /// Whether a terminal of a tree is open in a tab other than these.
-fn usedElsewhere(app: *App, tree: *const SplitView.Tree, tabs: [2]u64) bool {
+fn usedElsewhere(tree: *const SplitView.Tree, tabs: [2]u64) bool {
     var it = tree.iterator();
     while (it.next()) |entry| {
         const window = entry.view.window;
