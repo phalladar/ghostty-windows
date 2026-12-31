@@ -637,7 +637,12 @@ fn configChanged(self: *App, target: apprt.Target, config: *const Config) void {
             for (self.windows.items) |window| window.configChanged(chrome);
             if (self.quick.window) |window| window.configChanged(chrome);
         },
-        .surface => |core_surface| core_surface.rt_surface.window.applyChrome(chrome),
+        .surface => |core_surface| {
+            // The colors of the new config win over those a program has set.
+            const surface = core_surface.rt_surface;
+            surface.background = null;
+            surface.window.applyChrome(chrome);
+        },
     }
 }
 
@@ -802,6 +807,11 @@ pub fn performAction(
         .mouse_shape => {
             const surface = targetSurface(target) orelse return false;
             surface.setMouseShape(value);
+        },
+
+        .color_change => {
+            const surface = targetSurface(target) orelse return false;
+            surface.colorChanged(value);
         },
 
         .mouse_visibility => {

@@ -77,8 +77,16 @@ pub const Palette = struct {
     separator: c.COLORREF,
 
     pub fn init(config: *const configpkg.Config) Palette {
-        const bg = config.background;
-        const fg = config.foreground;
+        return .colors(config.background, config.foreground);
+    }
+
+    fn forWindow(win: *const Window) Palette {
+        const config = &win.app.config;
+        const bg = win.background orelse return .init(config);
+        return .colors(bg, Window.Chrome.readable(config, bg));
+    }
+
+    fn colors(bg: configpkg.Config.Color, fg: configpkg.Config.Color) Palette {
         const dark = Window.Chrome.isDark(bg);
         const bar = mix(bg, if (dark) .{ .r = 0, .g = 0, .b = 0 } else fg, if (dark) 0.35 else 0.08);
         return .{
@@ -278,7 +286,7 @@ fn paint(self: *TabBar, hwnd: c.HWND) void {
 
 fn draw(self: *TabBar, hdc: c.HDC, rect: c.RECT) void {
     const win = self.window();
-    const palette: Palette = .init(&win.app.config);
+    const palette: Palette = .forWindow(win);
     const layout = Layout.init(self) orelse return;
 
     fill(hdc, rect, palette.bar);

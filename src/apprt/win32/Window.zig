@@ -54,6 +54,9 @@ initial_size: ?apprt.action.InitialSize = null,
 bell_ringing: bool = false,
 /// Whether the desktop behind the window is blurred.
 blurred: bool = false,
+/// The background a program has set in the terminal at the top, if any. The
+/// title bar and the tab bar follow it.
+background: ?configpkg.Config.Color = null,
 fullscreen_saved: ?FullscreenSaved = null,
 /// Whether this is the quick terminal, which has a single tab.
 quick: bool = false,
@@ -104,6 +107,26 @@ pub const Chrome = struct {
                 };
             },
         };
+    }
+
+    /// The colors when a program has changed the background.
+    fn withBackground(self: Chrome, config: *const configpkg.Config, bg: configpkg.Config.Color) Chrome {
+        if (config.@"window-theme" != .ghostty or config.@"window-titlebar-background" != null) return self;
+        return .{
+            .dark = isDark(bg),
+            .caption = colorRef(bg),
+            .text = if (config.@"window-titlebar-foreground" != null)
+                self.text
+            else
+                colorRef(readable(config, bg)),
+        };
+    }
+
+    /// The foreground, unless it can't be read on this background.
+    pub fn readable(config: *const configpkg.Config, bg: configpkg.Config.Color) configpkg.Config.Color {
+        const dark = isDark(bg);
+        if (isDark(config.foreground) != dark) return config.foreground;
+        return if (dark) .{ .r = 0xFF, .g = 0xFF, .b = 0xFF } else .{ .r = 0, .g = 0, .b = 0 };
     }
 
     pub fn isDark(color: configpkg.Config.Color) bool {
@@ -1228,7 +1251,40 @@ pub fn setTitleOverride(self: *Window, title: [:0]const u8) !void {
     self.refreshTitle();
 }
 
+/// Follow the background of the terminal at the top, as on macOS.
+pub fn syncBackground(self: *Window) void {
+    const background = if (self.active < self.tabs.items.len)
+        topSurface(&self.tabs.items[self.active]).background
+    else
+        null;
+    if (std.meta.eql(background, self.background)) return;
+    self.background = background;
+    self.setCaption(self.app.chrome);
+    self.tab_bar.invalidate();
+}
+
+/// The focused terminal if it touches the top, else the one at the top left.
+fn topSurface(tab: *const Tab) *Surface {
+    const tree = &tab.tree;
+    if (tree.nodes.len == 0) return tab.focused;
+    if (touchesTop(tree, .root, tab.focused)) return tab.focused;
+    var handle: SplitView.Tree.Node.Handle = .root;
+    while (true) switch (tree.nodes[handle.idx()]) {
+        .leaf => |surface| return surface,
+        .split => |split| handle = split.left,
+    };
+}
+
+fn touchesTop(tree: *const SplitView.Tree, handle: SplitView.Tree.Node.Handle, surface: *const Surface) bool {
+    return switch (tree.nodes[handle.idx()]) {
+        .leaf => |leaf| leaf == surface,
+        .split => |split| touchesTop(tree, split.left, surface) or
+            (split.layout == .horizontal and touchesTop(tree, split.right, surface)),
+    };
+}
+
 fn refreshTitle(self: *Window) void {
+    self.syncBackground();
     const hwnd = self.hwnd orelse return;
     const alloc = self.app.core_app.alloc;
     const base: []const u8 = self.title_override orelse
@@ -1247,19 +1303,24 @@ fn refreshTitle(self: *Window) void {
 }
 
 pub fn applyChrome(self: *Window, chrome: Chrome) void {
+    self.setCaption(chrome);
+    self.layout();
+    self.tab_bar.invalidate();
+}
+
+fn setCaption(self: *Window, base: Chrome) void {
     const hwnd = self.hwnd orelse return;
+    const chrome = if (self.background) |bg| base.withBackground(&self.app.config, bg) else base;
     const dark: c.BOOL = if (chrome.dark) .TRUE else .FALSE;
     _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, @sizeOf(c.BOOL));
     // Blur makes the default title bar black, so use the terminal's color.
     const caption = chrome.caption orelse if (self.blurred)
-        Chrome.colorRef(self.app.config.background)
+        Chrome.colorRef(self.background orelse self.app.config.background)
     else
         c.DWMWA_COLOR_DEFAULT;
     _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_CAPTION_COLOR, &caption, @sizeOf(c.COLORREF));
     const text = chrome.text orelse c.DWMWA_COLOR_DEFAULT;
     _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_TEXT_COLOR, &text, @sizeOf(c.COLORREF));
-    self.layout();
-    self.tab_bar.invalidate();
     log.debug("window chrome dark={} caption={?x} text={?x}", .{ chrome.dark, chrome.caption, chrome.text });
 }
 
@@ -1599,6 +1660,7 @@ fn layout(self: *Window) void {
     }
     self.layoutSplits(content);
     self.overview.sync();
+    self.syncBackground();
 }
 
 fn layoutSplits(self: *Window, content: c.RECT) void {

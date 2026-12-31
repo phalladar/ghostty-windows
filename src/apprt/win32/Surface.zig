@@ -7,6 +7,7 @@ const CoreSurface = @import("../../Surface.zig");
 const input = @import("../../input.zig");
 const renderer = @import("../../renderer.zig");
 const terminal = @import("../../terminal/main.zig");
+const configpkg = @import("../../config.zig");
 const App = @import("App.zig");
 const TabBar = @import("TabBar.zig");
 const Window = @import("Window.zig");
@@ -58,6 +59,8 @@ mouse_buttons: u16 = 0,
 /// Set when a right press asked for the context menu, shown on release.
 menu_pending: bool = false,
 readonly: bool = false,
+/// The background that a program has set with an escape sequence.
+background: ?configpkg.Config.Color = null,
 
 dimmed: bool = false,
 dim_overlay: Overlay = .{},
@@ -638,6 +641,13 @@ pub fn setReadonly(self: *Surface, readonly: bool) void {
     self.readonly = readonly;
     if (!readonly) return self.readonly_overlay.hide();
     self.showLabelColor(&self.readonly_overlay, "Read-only", .{ .x = .right, .y = .top }, 0x6697CC);
+}
+
+pub fn colorChanged(self: *Surface, value: apprt.action.ColorChange) void {
+    if (value.kind != .background) return;
+    const color: configpkg.Config.Color = .{ .r = value.r, .g = value.g, .b = value.b };
+    self.background = if (std.meta.eql(color, self.app.config.background)) null else color;
+    self.window.syncBackground();
 }
 
 /// The label under a point that can be clicked.

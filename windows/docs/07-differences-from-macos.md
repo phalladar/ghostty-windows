@@ -26,6 +26,7 @@ else that differs is a bug.
 | No secure keyboard entry | Windows has no mode that hides the keyboard from other programs |
 | The `macos-*` options do nothing: app icon, icon of the folder in the title, window buttons and shadow, drops on the Dock | They change parts that only macOS has |
 | Without a tab bar, a magnifying glass in the title marks a zoomed split, not a button | The title bar belongs to Windows |
+| The title bar has the color of Windows, not of the terminal | `window-theme = ghostty` gives it the color of the terminal |
 | Renaming a tab opens a dialog instead of editing in the tab | |
 | The mouse shows four arrows on the handle of a split, not a hand | Windows has no hand for dragging |
 | Tab colors are in a submenu with names, not a row of circles | The usual form of a Windows menu |
