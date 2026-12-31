@@ -114,6 +114,7 @@ pub fn init(
 
 pub fn deinit(self: *OpenGL) void {
     if (comptime is_windows) {
+        if (self.context.captured.swap(null, .acq_rel)) |v| v.destroy(self.alloc);
         self.context.deinit();
         self.* = undefined;
         return;
@@ -371,6 +372,16 @@ fn presentWindow(self: *OpenGL, target: Target) !void {
         .{ .color_buffer_bit = true },
         .nearest,
     );
+
+    if (self.context.capture_wanted.swap(false, .acq_rel)) {
+        if (target.readPixelsAlloc(self.alloc)) |pixels| {
+            self.context.storeCapture(self.alloc, .{
+                .width = @intCast(target.width),
+                .height = @intCast(target.height),
+                .pixels = pixels,
+            }) catch |err| log.warn("error storing frame err={}", .{err});
+        } else |err| log.warn("error reading frame err={}", .{err});
+    }
 
     try self.context.swapBuffers(@intCast(target.width), @intCast(target.height));
 }

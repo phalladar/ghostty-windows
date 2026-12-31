@@ -315,6 +315,18 @@ const FrameStats = struct {
     }
 };
 
+/// A finished frame in memory: RGBA with premultiplied alpha, bottom row first.
+pub const Capture = struct {
+    width: u32,
+    height: u32,
+    pixels: []u8,
+
+    pub fn destroy(self: *Capture, alloc: std.mem.Allocator) void {
+        alloc.free(self.pixels);
+        alloc.destroy(self);
+    }
+};
+
 pub const Context = struct {
     hwnd: HWND,
     hdc: HDC,
@@ -322,6 +334,9 @@ pub const Context = struct {
     present_mode: Present,
     present_event: windows.HANDLE,
     presented_size: std.atomic.Value(u64) = .init(0),
+    /// Set to have the next frame copied to `captured`.
+    capture_wanted: std.atomic.Value(bool) = .init(false),
+    captured: std.atomic.Value(?*Capture) = .init(null),
     stats: FrameStats,
 
     pub fn init(hwnd: HWND, vsync: bool) !Context {
@@ -415,6 +430,33 @@ pub const Context = struct {
         self.presented_size.store(packSize(width, height), .release);
         _ = SetEvent(self.present_event);
         self.stats.record(self.present_mode);
+    }
+
+    /// Keep a copy of the frame that is about to be presented. Called on the
+    /// render thread.
+    pub fn storeCapture(self: *Context, alloc: std.mem.Allocator, capture: Capture) !void {
+        const copy = alloc.create(Capture) catch |err| {
+            alloc.free(capture.pixels);
+            return err;
+        };
+        copy.* = capture;
+        if (self.captured.swap(copy, .acq_rel)) |old| old.destroy(alloc);
+    }
+
+    /// Wait for the frame asked for with `capture_wanted`. The caller owns it.
+    pub fn waitCapture(self: *Context, timeout_ms: u32) ?*Capture {
+        const freq = self.stats.freq;
+        const deadline = qpc() + @divTrunc(freq * timeout_ms, 1000);
+        while (true) {
+            if (self.captured.swap(null, .acq_rel)) |v| return v;
+            const left = deadline - qpc();
+            if (left <= 0) {
+                self.capture_wanted.store(false, .release);
+                return null;
+            }
+            const ms: DWORD = @intCast(@max(1, @divTrunc(left * 1000, freq)));
+            _ = WaitForSingleObject(self.present_event, ms);
+        }
     }
 
     pub fn waitPresented(self: *const Context, width: u32, height: u32, timeout_ms: u32) bool {
