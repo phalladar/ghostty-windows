@@ -246,10 +246,13 @@ pub const Provider = struct {
         });
         defer self.alloc.free(text);
         const end = try std.unicode.calcUtf16LeLen(text);
-        const line_start = if (std.mem.lastIndexOfScalar(u8, text, '\n')) |i| i + 1 else 0;
-        const line = try std.unicode.calcUtf16LeLen(text[line_start..]);
         // The text includes the cell of the cursor if something is in it.
-        const at = if (line > screen.cursor.x) end - 1 else end;
+        const pin = screen.cursor.page_pin.*;
+        const under = if (screen.cursor.page_cell.hasText())
+            try self.lengthOf(screen, .init(pin, pin, false))
+        else
+            0;
+        const at = end -| under;
         return .{ .start = at, .end = at };
     }
 
