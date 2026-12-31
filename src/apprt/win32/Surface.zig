@@ -64,6 +64,9 @@ dim_overlay: Overlay = .{},
 resize_overlay: Overlay = .{},
 link_overlay: Overlay = .{},
 key_overlay: Overlay = .{},
+/// The label for keys was moved to the top.
+key_top: bool = false,
+label_press: ?LabelPress = null,
 readonly_overlay: Overlay = .{},
 search: Search = .{},
 scrollbar: Scrollbar = .{},
@@ -96,7 +99,12 @@ focused_ms: u64 = 0,
 overlay_size: apprt.SurfaceSize = .{ .width = 0, .height = 0 },
 
 const WM_GHOSTTY_FOCUS = c.WM_APP + 0x50;
-const WM_GHOSTTY_READONLY = c.WM_APP + 0x52;
+/// A click on a label, with the label in wparam.
+const WM_GHOSTTY_LABEL = c.WM_APP + 0x52;
+
+const Label = enum(u8) { readonly, keys };
+
+const LabelPress = struct { label: Label, y: i32, moved: bool = false };
 const resize_overlay_timer_id: c.UINT_PTR = 0x6701;
 
 /// Size changes this soon after creation or focus come from layout and not
@@ -632,13 +640,75 @@ pub fn setReadonly(self: *Surface, readonly: bool) void {
     if (overlay.hwnd) |hwnd| _ = c.InvalidateRect(hwnd, null, .FALSE);
 }
 
-/// Whether a point is on the label of a read-only terminal.
-fn onReadonly(self: *const Surface, x: i32, y: i32) bool {
-    if (!self.readonly or !self.readonly_overlay.visible()) return false;
+/// The label under a point that can be clicked.
+fn labelAt(self: *const Surface, x: i32, y: i32) ?Label {
+    if (self.onOverlay(&self.readonly_overlay, x, y)) return .readonly;
+    if (self.onOverlay(&self.key_overlay, x, y)) return .keys;
+    return null;
+}
+
+fn onOverlay(self: *const Surface, overlay: *const Overlay, x: i32, y: i32) bool {
+    if (!overlay.visible()) return false;
+    const hwnd = overlay.hwnd orelse return false;
     var rect: c.RECT = .{};
-    _ = c.GetClientRect(self.readonly_overlay.hwnd.?, &rect);
-    const width: i32 = @intCast(self.size.width);
-    return x >= width - rect.right and x < width and y >= 0 and y < rect.bottom;
+    if (!c.GetClientRect(hwnd, &rect).toBool()) return false;
+    var pt: c.POINT = .{ .x = x, .y = y };
+    if (!c.ClientToScreen(self.hwnd orelse return false, &pt).toBool()) return false;
+    if (!c.ScreenToClient(hwnd, &pt).toBool()) return false;
+    return pt.x >= 0 and pt.x < rect.right and pt.y >= 0 and pt.y < rect.bottom;
+}
+
+fn pressLabel(self: *Surface, hwnd: c.HWND, lparam: c.LPARAM) bool {
+    if (self.mouse_buttons != 0) return false;
+    const y: i32 = @as(i16, @bitCast(c.hiword(lparam)));
+    const label = self.labelAt(@as(i16, @bitCast(c.loword(lparam))), y) orelse return false;
+    self.label_press = .{ .label = label, .y = y };
+    _ = c.SetCapture(hwnd);
+    return true;
+}
+
+/// Dragging the label for keys far enough moves it to the other edge.
+fn dragLabel(self: *Surface, hwnd: c.HWND, lparam: c.LPARAM) bool {
+    const press = if (self.label_press) |*v| v else return false;
+    if (press.label != .keys) return true;
+    const y: i32 = @as(i16, @bitCast(c.hiword(lparam)));
+    const needed = Overlay.scale(50, c.GetDpiForWindow(hwnd));
+    const delta = if (self.key_top) y - press.y else press.y - y;
+    if (delta <= needed) return true;
+    press.moved = true;
+    press.y = y;
+    self.key_top = !self.key_top;
+    self.showKeyState();
+    return true;
+}
+
+fn releaseLabel(self: *Surface, hwnd: c.HWND, lparam: c.LPARAM) bool {
+    const press = self.label_press orelse return false;
+    self.label_press = null;
+    if (c.GetCapture() == hwnd) _ = c.ReleaseCapture();
+    if (press.moved) return true;
+    const label = self.labelAt(@as(i16, @bitCast(c.loword(lparam))), @as(i16, @bitCast(c.hiword(lparam))));
+    if (label == press.label) _ = c.PostMessageW(hwnd, WM_GHOSTTY_LABEL, @backingInt(press.label), 0);
+    return true;
+}
+
+/// Explain key tables and key sequences.
+fn explainKeys(self: *Surface) void {
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    if (self.key_tables.items.len > 0) return dialogs.info(
+        self.window.hwnd,
+        L("Ghostty"),
+        L("Key Table"),
+        L("A key table is a named set of keybindings, activated by some other key. " ++
+            "Keys are interpreted using this table until it is deactivated."),
+    );
+    if (self.key_sequence.items.len > 0) return dialogs.info(
+        self.window.hwnd,
+        L("Ghostty"),
+        L("Key Sequence"),
+        L("A key sequence is a series of key presses that trigger an action. " ++
+            "A pending key sequence is currently active."),
+    );
 }
 
 /// Explain the read-only mode and offer to end it.
@@ -698,7 +768,10 @@ fn showKeyState(self: *Surface) void {
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(alloc);
     self.formatKeyState(alloc, &text) catch return;
-    self.showLabel(&self.key_overlay, text.items, .{ .x = .center, .y = .bottom });
+    self.showLabel(&self.key_overlay, text.items, .{
+        .x = .center,
+        .y = if (self.key_top) .top else .bottom,
+    });
 }
 
 fn formatKeyState(self: *const Surface, alloc: std.mem.Allocator, text: *std.ArrayList(u8)) !void {
@@ -850,7 +923,7 @@ pub fn setMouseVisibility(self: *Surface, visible: bool) void {
 
 fn currentCursor(self: *const Surface) ?c.HCURSOR {
     if (self.mouse_hidden) return null;
-    if (self.onReadonly(@intFromFloat(self.cursor_pos.x), @intFromFloat(self.cursor_pos.y)))
+    if (self.labelAt(@intFromFloat(self.cursor_pos.x), @intFromFloat(self.cursor_pos.y)) != null)
         return c.LoadCursorW(null, c.IDC_HAND);
     return c.LoadCursorW(null, switch (self.mouse_shape) {
         .default, .context_menu, .alias, .copy, .zoom_in, .zoom_out => c.IDC_ARROW,
@@ -1376,8 +1449,8 @@ pub fn wndProc(
             return 0;
         },
 
-        WM_GHOSTTY_READONLY => {
-            self.askReadonly();
+        WM_GHOSTTY_LABEL => {
+            if (wparam == @backingInt(Label.readonly)) self.askReadonly() else self.explainKeys();
             return 0;
         },
 
@@ -1400,6 +1473,7 @@ pub fn wndProc(
         },
 
         c.WM_MOUSEMOVE => {
+            if (self.dragLabel(hwnd, lparam)) return 0;
             self.mouseMove(wparam, lparam);
             return 0;
         },
@@ -1412,15 +1486,13 @@ pub fn wndProc(
         },
 
         c.WM_LBUTTONDOWN => {
-            if (self.onReadonly(@as(i16, @bitCast(c.loword(lparam))), @as(i16, @bitCast(c.hiword(lparam))))) {
-                _ = c.PostMessageW(hwnd, WM_GHOSTTY_READONLY, 0, 0);
-                return 0;
-            }
+            if (self.pressLabel(hwnd, lparam)) return 0;
             self.mouseButton(.press, .left, wparam, lparam);
             return 0;
         },
 
         c.WM_LBUTTONUP => {
+            if (self.releaseLabel(hwnd, lparam)) return 0;
             self.mouseButton(.release, .left, wparam, lparam);
             return 0;
         },
@@ -1457,7 +1529,10 @@ pub fn wndProc(
         },
 
         c.WM_CAPTURECHANGED => {
-            if (@as(usize, @bitCast(lparam)) != @intFromPtr(hwnd)) self.captureLost();
+            if (@as(usize, @bitCast(lparam)) != @intFromPtr(hwnd)) {
+                self.label_press = null;
+                self.captureLost();
+            }
             return 0;
         },
 
