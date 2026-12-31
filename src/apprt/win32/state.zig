@@ -15,6 +15,7 @@ const internal_os = @import("../../os/main.zig");
 const App = @import("App.zig");
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
+const tabmenu = @import("TabMenu.zig");
 const c = @import("c.zig");
 
 const log = std.log.scoped(.win32);
@@ -61,6 +62,7 @@ pub const SavedWindow = struct {
 
 pub const SavedTab = struct {
     title: ?[]const u8 = null,
+    color: tabmenu.Color = .none,
     /// Indexes into nodes.
     focused: usize = 0,
     zoomed: ?usize = null,
@@ -182,6 +184,7 @@ fn saveTab(arena: Allocator, tab: *const Window.Tab) !?SavedTab {
     };
     return .{
         .title = try dupe(arena, tab.title_override),
+        .color = tab.color,
         .focused = focused,
         .zoomed = if (tab.tree.zoomed) |v| v.idx() else null,
         .nodes = nodes,

@@ -146,6 +146,10 @@ fn glDebugMessageCallback(
 ) callconv(gl_debug_proc_callconv) void {
     _ = user_param;
 
+    // NVIDIA says that reading a frame back is slow. We do that only for the
+    // pictures in the tab overview, where it's fine.
+    if (comptime is_windows) if (id == 131154) return;
+
     const src_str: []const u8 = switch (src) {
         gl.c.GL_DEBUG_SOURCE_API => "OpenGL API",
         gl.c.GL_DEBUG_SOURCE_WINDOW_SYSTEM => "Window System",
@@ -374,9 +378,6 @@ fn presentWindow(self: *OpenGL, target: Target) !void {
     );
 
     if (self.context.capture_wanted.swap(false, .acq_rel)) {
-        // Drivers warn that this is slow, which is fine for a single frame.
-        gl.disable(gl.c.GL_DEBUG_OUTPUT) catch {};
-        defer gl.enable(gl.c.GL_DEBUG_OUTPUT) catch {};
         if (target.readPixelsAlloc(self.alloc)) |pixels| {
             self.context.storeCapture(self.alloc, .{
                 .width = @intCast(target.width),

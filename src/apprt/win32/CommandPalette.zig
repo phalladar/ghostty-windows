@@ -9,6 +9,7 @@ const Overlay = @import("Overlay.zig");
 const Search = @import("Search.zig");
 const Surface = @import("Surface.zig");
 const TabBar = @import("TabBar.zig");
+const tabmenu = @import("TabMenu.zig");
 const Window = @import("Window.zig");
 const c = @import("c.zig");
 const clipboard = @import("clipboard.zig");
@@ -36,6 +37,7 @@ const Option = struct {
     subtitle: []const u8 = "",
     description: []const u8 = "",
     shortcut: []const u8 = "",
+    color: tabmenu.Color = .none,
     target: Target,
 };
 
@@ -209,11 +211,16 @@ fn collect(arena: Allocator, app: *App) ![]const Option {
     }
     for (app.core_app.surfaces.items) |surface| {
         if (!surface.initialized) continue;
-        const title = surface.getEffectiveTitle() orelse "";
+        // Not the quick terminal, nor closed ones that undo can bring back.
+        const owner = surface.window;
+        if (owner.parking or owner.quick) continue;
+        const tab = &owner.tabs.items[owner.tabIndex(surface) orelse continue];
+        const title = tab.title_override orelse surface.getEffectiveTitle() orelse "";
         const name = if (title.len > 0) title else "Untitled";
         const pwd = try surface.core_surface.pwd(arena) orelse "";
         try list.append(arena, .{
             .title = try std.mem.concat(arena, u8, &.{ "Focus: ", name }),
+            .color = tab.color,
             .subtitle = if (std.mem.indexOf(u8, name, pwd) == null) pwd else "",
             .target = .{ .surface = surface },
         });
@@ -473,10 +480,17 @@ fn draw(self: *CommandPalette, hdc: c.HDC, rect: c.RECT, dpi: c.UINT) void {
         const option = self.options[self.matches.items[i]];
         const y = top + @as(i32, @intCast(i - self.top)) * row_h;
         var row: c.RECT = .{ .left = pad, .top = y, .right = rect.right - pad, .bottom = y + row_h };
+        var background = palette.active;
         if (self.selected == i) {
-            fill(hdc, row, TabBar.Palette.mixColor(config.background, config.foreground, 0.2));
+            background = TabBar.Palette.mixColor(config.background, config.foreground, 0.2);
+            fill(hdc, row, background);
         }
         row.left += pad;
+        if (option.color != .none) {
+            const size = scale(8, dpi);
+            option.color.dot(hdc, row.left, y + @divTrunc(row_h - size, 2), size, background);
+            row.left += size + scale(6, dpi);
+        }
         row.right -= pad;
         if (option.shortcut.len > 0) {
             const w = self.text(hdc, option.shortcut, &row, palette.text_inactive, c.DT_RIGHT);

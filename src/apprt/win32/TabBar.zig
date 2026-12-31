@@ -6,6 +6,7 @@ const App = @import("App.zig");
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
 const backdrop = @import("backdrop.zig");
+const tabmenu = @import("TabMenu.zig");
 const c = @import("c.zig");
 const clipboard = @import("clipboard.zig");
 
@@ -17,6 +18,7 @@ const min_tab_width = 48;
 const tab_padding = 10;
 const close_size = 16;
 const glyph_size = 8;
+const dot_size = 8;
 
 hwnd: ?c.HWND = null,
 font: ?c.HFONT = null,
@@ -317,6 +319,13 @@ fn drawTab(self: *TabBar, hdc: c.HDC, palette: Palette, layout: Layout, i: usize
         .right = close.left - scale(4, layout.dpi),
         .bottom = r.bottom,
     };
+    const color = win.tabs.items[i].color;
+    if (color != .none) {
+        const size = scale(dot_size, layout.dpi);
+        const background = if (active) palette.active else if (hovered) palette.hover else palette.bar;
+        color.dot(hdc, text_rect.left, r.top + @divTrunc(r.bottom - r.top - size, 2), size, background);
+        text_rect.left += size + scale(6, layout.dpi);
+    }
     _ = c.SetTextColor(hdc, if (active) palette.text else palette.text_inactive);
     if (std.unicode.utf8ToUtf16LeAlloc(alloc, win.tabTitle(i))) |wide| {
         defer alloc.free(wide);
@@ -335,8 +344,8 @@ fn drawTab(self: *TabBar, hdc: c.HDC, palette: Palette, layout: Layout, i: usize
             else => false,
         } else false;
         if (close_hovered) fill(hdc, close, palette.separator);
-        const color = if (active or close_hovered) palette.text else palette.text_inactive;
-        cross(hdc, close, color, scale(glyph_size, layout.dpi), false);
+        const cross_color = if (active or close_hovered) palette.text else palette.text_inactive;
+        cross(hdc, close, cross_color, scale(glyph_size, layout.dpi), false);
     }
 }
 
@@ -741,6 +750,16 @@ pub fn wndProc(
         },
 
         c.WM_CANCELMODE => self.endDrag(false),
+
+        c.WM_RBUTTONUP => {
+            if (self.drag != null) return 0;
+            switch (self.hitAt(lparam) orelse return 0) {
+                // The window can be gone when this returns.
+                .tab, .close => |i| tabmenu.show(self.window(), i),
+                .new => {},
+            }
+            return 0;
+        },
 
         c.WM_MBUTTONUP => {
             if (self.drag != null) return 0;

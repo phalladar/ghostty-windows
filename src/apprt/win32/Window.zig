@@ -10,6 +10,7 @@ const TabBar = @import("TabBar.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const TabOverview = @import("TabOverview.zig");
 const statepkg = @import("state.zig");
+const tabmenu = @import("TabMenu.zig");
 const SplitView = @import("SplitView.zig");
 const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
@@ -66,6 +67,7 @@ pub const Tab = struct {
     tree: SplitView.Tree,
     focused: *Surface,
     title_override: ?[:0]const u8 = null,
+    color: tabmenu.Color = .none,
 };
 
 /// What a closed window needs besides its tabs to be opened again.
@@ -707,6 +709,7 @@ pub fn addSavedTab(self: *Window, saved: *const statepkg.SavedTab) !void {
         },
         .focused = focused.?,
         .title_override = title,
+        .color = saved.color,
     });
 
     // The shells replace these titles if they set their own.
