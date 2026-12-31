@@ -23,6 +23,8 @@ else that differs is a bug.
 | `font-size` is 12 instead of 13 | Ghostty's default outside macOS |
 | Closing the last window ends Ghostty, unless a global shortcut or a quick terminal needs it. Its undo steps are lost | What Windows users expect. `quit-after-last-window-closed` changes it |
 | Starting Ghostty again opens a new window instead of only showing the old one | As on Linux, see `gtk-single-instance` |
+| No secure keyboard entry | Windows has no mode that hides the keyboard from other programs |
+| The `macos-*` options do nothing: app icon, icon of the folder in the title, window buttons and shadow, drops on the Dock | They change parts that only macOS has |
 | Without a tab bar, a magnifying glass in the title marks a zoomed split, not a button | The title bar belongs to Windows |
 | Renaming a tab opens a dialog instead of editing in the tab | |
 | The mouse shows four arrows on the handle of a split, not a hand | Windows has no hand for dragging |
