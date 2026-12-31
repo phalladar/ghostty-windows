@@ -17,6 +17,8 @@ const ime = @import("ime.zig");
 const Overlay = @import("Overlay.zig");
 const Search = @import("Search.zig");
 const Scrollbar = @import("Scrollbar.zig");
+const hotkeys = @import("hotkeys.zig");
+const quickpkg = @import("quick.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -129,6 +131,12 @@ pub fn create(
         }
     }
     try app.ipc.applyOverrides(&config);
+    if (window.quick) {
+        // Cloned, because the map is still shared with the app's config.
+        const arena = config._arena.?.allocator();
+        config.env = try config.env.clone(arena);
+        try config.env.map.put(arena, "GHOSTTY_QUICK_TERMINAL", "1");
+    }
 
     try self.core_surface.init(alloc, &config, app.core_app, app, self);
     self.initialized = true;
@@ -197,6 +205,10 @@ pub fn rtApp(self: *const Surface) *App {
 }
 
 pub fn close(self: *Surface, process_active: bool) void {
+    // Closing the quick terminal only hides it while its shell is running.
+    if (self.window.quick and !self.core_surface.child_exited and !self.window.isSplit(self)) {
+        return quickpkg.hide(self.app, true);
+    }
     if (process_active and !Window.confirmClose(self.window.hwnd)) return;
     self.window.closeSurface(self);
 }

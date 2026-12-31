@@ -6,6 +6,7 @@ const configpkg = @import("../../config.zig");
 const global = @import("../../global.zig");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
+const quickpkg = @import("quick.zig");
 const c = @import("c.zig");
 
 const log = std.log.scoped(.win32_ipc);
@@ -56,6 +57,7 @@ extern "kernel32" fn SetHandleInformation(h: *anyopaque, mask: c.DWORD, flags: c
 pub const Kind = enum(u8) {
     new_window = 0,
     new_tab = 1,
+    toggle_quick_terminal = 2,
 };
 
 pub const Request = struct {
@@ -304,16 +306,17 @@ pub const Server = struct {
 
         log.info("ipc request kind={t} surface_id={x}", .{ request.kind, request.surface_id });
         const window: *Window = switch (request.kind) {
+            .toggle_quick_terminal => return quickpkg.toggle(app),
             .new_window => try Window.create(app),
             .new_tab => tab: {
                 const target = if (request.surface_id != 0)
                     app.core_app.findSurfaceByID(request.surface_id)
                 else
                     null;
-                if (target) |core| {
+                if (target) |core| if (!core.rt_surface.window.quick) {
                     core.rt_surface.window.newTab(core);
                     break :tab core.rt_surface.window;
-                }
+                };
                 if (app.activeWindow()) |w| {
                     w.newTab(null);
                     break :tab w;
@@ -383,7 +386,7 @@ pub fn send(
     const request: Request = switch (action) {
         .new_window => .{ .kind = .new_window, .surface_id = 0, .arguments = value.arguments },
         .new_tab => .{ .kind = .new_tab, .surface_id = value.surface_id, .arguments = value.arguments },
-        .toggle_quick_terminal => return false,
+        .toggle_quick_terminal => .{ .kind = .toggle_quick_terminal, .surface_id = 0, .arguments = null },
     };
 
     var class_buf: [64:0]u16 = undefined;
@@ -402,6 +405,10 @@ pub fn send(
     defer alloc.free(text);
 
     const hwnd = FindWindowExW(c.HWND_MESSAGE, null, class.ptr, text.ptr) orelse {
+        if (request.kind == .toggle_quick_terminal) {
+            printError("Ghostty is not running.\n");
+            return error.IPCFailed;
+        }
         log.info("no running instance found, launching a new one", .{});
         return launch(alloc, target, request.arguments);
     };

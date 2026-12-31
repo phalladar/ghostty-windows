@@ -16,5 +16,6 @@ test {
     // Files with tests that nothing above references.
     _ = @import("win32/backdrop.zig");
     _ = @import("win32/CommandPalette.zig");
+    _ = @import("win32/quick.zig");
     _ = @import("win32/SplitView.zig");
 }

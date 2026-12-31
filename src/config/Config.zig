@@ -2847,14 +2847,14 @@ keybind: Keybinds = .{},
 /// Automatically hide the quick terminal when focus shifts to another window.
 /// Set it to false for the quick terminal to remain open even when it loses focus.
 ///
-/// Defaults to true on macOS and on false on Linux/BSD. This is because global
+/// Defaults to true on macOS and Windows, and to false on Linux/BSD. This is because global
 /// shortcuts on Linux require system configuration and are considerably less
 /// accessible than on macOS, meaning that it is more preferable to keep the
 /// quick terminal open until the user has completed their task.
 /// This default may change in the future.
 @"quick-terminal-autohide": bool = switch (builtin.target.os.tag) {
     .linux => false,
-    .macos => true,
+    .macos, .windows => true,
     else => false,
 },
 

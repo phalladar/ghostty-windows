@@ -12,6 +12,7 @@ const SplitView = @import("SplitView.zig");
 const backdrop = @import("backdrop.zig");
 const c = @import("c.zig");
 const dialogs = @import("dialogs.zig");
+const quickpkg = @import("quick.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -22,6 +23,7 @@ const ws_caption: c.DWORD = 0x00C00000;
 const default_columns = 80;
 const default_rows = 24;
 const cascade_step = 32;
+const WM_GHOSTTY_QUICK_BLUR = c.WM_APP + 0x61;
 
 app: *App,
 hwnd: ?c.HWND = null,
@@ -45,6 +47,8 @@ bell_ringing: bool = false,
 /// Whether the desktop behind the window is blurred.
 blurred: bool = false,
 fullscreen_saved: ?FullscreenSaved = null,
+/// Whether this is the quick terminal, which has a single tab.
+quick: bool = false,
 
 const Tab = struct {
     tree: SplitView.Tree,
@@ -93,7 +97,7 @@ pub const Chrome = struct {
 
 pub fn create(app: *App) !*Window {
     const prev = app.activeWindow();
-    const self = try createHost(app);
+    const self = try createHost(app, false);
     const hwnd = self.hwnd.?;
     errdefer _ = c.DestroyWindow(hwnd);
 
@@ -109,16 +113,21 @@ pub fn create(app: *App) !*Window {
     return self;
 }
 
-fn createHost(app: *App) !*Window {
+/// The quick terminal's window, hidden and without a tab.
+pub fn createQuick(app: *App) !*Window {
+    return createHost(app, true);
+}
+
+fn createHost(app: *App, quick: bool) !*Window {
     const alloc = app.core_app.alloc;
     const self = try alloc.create(Window);
-    self.* = .{ .app = app };
+    self.* = .{ .app = app, .quick = quick };
 
     const hwnd = c.CreateWindowExW(
-        ex_style,
+        if (quick) c.WS_EX_TOPMOST | c.WS_EX_TOOLWINDOW else ex_style,
         App.window_class_name,
         L("Ghostty"),
-        style,
+        if (quick) c.WS_POPUP | c.WS_CLIPCHILDREN else style,
         c.CW_USEDEFAULT,
         c.CW_USEDEFAULT,
         c.CW_USEDEFAULT,
@@ -138,7 +147,7 @@ fn createHost(app: *App) !*Window {
     // CreateWindowEx always adds the caption, so remove it afterwards.
     if (app.config.@"window-decoration" == .none) self.toggleDecorations();
 
-    try app.addWindow(self);
+    if (!quick) try app.addWindow(self);
     try self.tab_bar.create(hwnd, app.instance);
     return self;
 }
@@ -173,11 +182,23 @@ pub fn activeSurface(self: *const Window) ?*Surface {
     return self.tabs.items[self.active].focused;
 }
 
+pub fn configChanged(self: *Window, chrome: Chrome) void {
+    self.applyChrome(chrome);
+    self.updateDimming();
+    self.updateBackdrop();
+    self.palette.close();
+}
+
 pub fn tabIndex(self: *const Window, surface: *const Surface) ?usize {
     for (self.tabs.items, 0..) |*tab, i| {
         if (tab.tree.locate(surface) != null) return i;
     }
     return null;
+}
+
+pub fn isSplit(self: *const Window, surface: *const Surface) bool {
+    const index = self.tabIndex(surface) orelse return false;
+    return self.tabs.items[index].tree.isSplit();
 }
 
 pub fn tabTitle(self: *const Window, index: usize) []const u8 {
@@ -186,6 +207,7 @@ pub fn tabTitle(self: *const Window, index: usize) []const u8 {
 }
 
 fn tabBarVisible(self: *const Window, count: usize) bool {
+    if (self.quick) return false;
     return switch (self.app.config.@"window-show-tab-bar") {
         .always => true,
         .auto => count > 1,
@@ -198,17 +220,24 @@ fn contentRect(self: *const Window, count: usize) c.RECT {
     const hwnd = self.hwnd orelse return rect;
     _ = c.GetClientRect(hwnd, &rect);
     if (self.tabBarVisible(count)) rect.top = @min(rect.bottom, rect.top + self.tab_bar.height());
+    if (self.quick) quickpkg.inset(self, &rect);
     return rect;
 }
 
 pub fn newTab(self: *Window, parent: ?*CoreSurface) void {
+    if (self.quick) return dialogs.info(
+        self.hwnd,
+        L("Ghostty"),
+        L("Cannot Create New Tab"),
+        L("Tabs aren't supported in the Quick Terminal."),
+    );
     const p = parent orelse if (self.activeSurface()) |s| s.core() else null;
     _ = self.addTab(p, .tab) catch |err| {
         log.warn("error creating tab err={}", .{err});
     };
 }
 
-fn addTab(
+pub fn addTab(
     self: *Window,
     parent: ?*CoreSurface,
     context: apprt.surface.NewSurfaceContext,
@@ -513,6 +542,7 @@ pub fn closeTabAt(self: *Window, index: usize) void {
 }
 
 pub fn closeTabs(self: *Window, surface: *Surface, mode: apprt.action.CloseTabMode) void {
+    if (self.quick) return;
     const pos = self.tabIndex(surface) orelse return;
     if (mode == .this) return self.closeTabAt(pos);
 
@@ -545,6 +575,7 @@ fn removeTab(self: *Window, index: usize) void {
         self.active = 0;
         self.split_view.clear();
         self.destroyTab(tab);
+        if (self.quick) quickpkg.hide(self.app, true);
         if (self.hwnd) |hwnd| _ = c.DestroyWindow(hwnd);
         return;
     }
@@ -792,6 +823,7 @@ fn clearBell(self: *Window) void {
 }
 
 pub fn toggleMaximize(self: *Window) void {
+    if (self.quick) return;
     const hwnd = self.hwnd orelse return;
     if (self.fullscreen_saved != null) return;
     _ = c.ShowWindow(hwnd, if (c.IsZoomed(hwnd).toBool()) c.SW_RESTORE else c.SW_MAXIMIZE);
@@ -808,6 +840,7 @@ pub fn updateBackdrop(self: *Window) void {
 }
 
 pub fn toggleDecorations(self: *Window) void {
+    if (self.quick) return;
     const hwnd = self.hwnd orelse return;
     if (self.fullscreen_saved) |*saved| {
         const bits: usize = @bitCast(saved.style);
@@ -914,7 +947,8 @@ fn gridOuterSize(self: *const Window, hwnd: c.HWND, surface: *Surface) c.POINT {
 
 /// True if the window manager or fullscreen controls our size.
 fn sizeLocked(self: *const Window, hwnd: c.HWND) bool {
-    return self.fullscreen_saved != null or
+    return self.quick or
+        self.fullscreen_saved != null or
         c.IsZoomed(hwnd).toBool() or
         c.IsIconic(hwnd).toBool() or
         c.IsWindowArranged(hwnd).toBool();
@@ -1044,7 +1078,7 @@ fn layout(self: *Window) void {
     const content = self.contentRect(self.tabs.items.len);
     const w = client.right - client.left;
     if (self.tab_bar.hwnd) |bar| {
-        if (content.top > client.top) {
+        if (!self.quick and content.top > client.top) {
             _ = c.MoveWindow(bar, 0, 0, w, content.top - client.top, .TRUE);
             if (!c.IsWindowVisible(bar).toBool()) _ = c.ShowWindow(bar, c.SW_SHOWNA);
         } else if (c.IsWindowVisible(bar).toBool()) {
@@ -1216,6 +1250,7 @@ fn pointFromLparam(lparam: c.LPARAM) c.POINT {
 }
 
 fn handleClose(self: *Window) void {
+    if (self.quick) return quickpkg.hide(self.app, true);
     for (0..self.tabs.items.len) |i| {
         if (!self.tabNeedsConfirm(i)) continue;
         if (!dialogs.confirmClose(self.hwnd, .window)) return;
@@ -1258,7 +1293,19 @@ pub fn wndProc(
         },
 
         c.WM_ENTERSIZEMOVE => self.sizing = true,
-        c.WM_EXITSIZEMOVE => self.sizing = false,
+        c.WM_EXITSIZEMOVE => {
+            self.sizing = false;
+            if (self.quick) quickpkg.resized(self.app, self);
+        },
+
+        c.WM_NCHITTEST => if (self.quick) {
+            if (quickpkg.hitTest(self, lparam)) |result| return result;
+        },
+
+        WM_GHOSTTY_QUICK_BLUR => {
+            quickpkg.focusLost(self.app);
+            return 0;
+        },
 
         c.WM_GETMINMAXINFO => {
             const info: *c.MINMAXINFO = @ptrFromInt(@as(usize, @bitCast(lparam)));
@@ -1279,16 +1326,20 @@ pub fn wndProc(
                 var it = tab.tree.iterator();
                 while (it.next()) |entry| entry.view.dpiChanged(dpi);
             }
-            const rect: *const c.RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
-            _ = c.SetWindowPos(
-                hwnd,
-                null,
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                c.SWP_NOZORDER | c.SWP_NOACTIVATE,
-            );
+            if (self.quick) {
+                quickpkg.dpiChanged(self.app, self);
+            } else {
+                const rect: *const c.RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                _ = c.SetWindowPos(
+                    hwnd,
+                    null,
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    c.SWP_NOZORDER | c.SWP_NOACTIVATE,
+                );
+            }
             self.layout();
             self.tab_bar.invalidate();
             return 0;
@@ -1304,7 +1355,9 @@ pub fn wndProc(
         c.WM_ACTIVATE => {
             const active = c.loword(@bitCast(wparam)) != c.WA_INACTIVE;
             const minimized = c.hiword(@bitCast(wparam)) != 0;
-            if (active) self.app.windowActivated(self);
+            if (active and !self.quick) self.app.windowActivated(self);
+            // Posted, because the window that gets the focus isn't active yet.
+            if (!active and self.quick) _ = c.PostMessageW(hwnd, WM_GHOSTTY_QUICK_BLUR, 0, 0);
             if (active and !minimized) {
                 self.clearBell();
                 if (self.activeSurface()) |surface| {
