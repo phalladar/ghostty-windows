@@ -101,6 +101,7 @@ pub fn create(app: *App) !*Window {
     _ = c.ShowWindow(hwnd, if (app.config.maximize) c.SW_MAXIMIZE else c.SW_SHOWNORMAL);
     if (app.config.fullscreen != .false) self.toggleFullscreen();
     _ = c.UpdateWindow(hwnd);
+    if (self.activeSurface()) |surface| surface.created_ms = c.GetTickCount64();
     log.debug("window created hwnd={x}", .{@intFromPtr(hwnd)});
     return self;
 }
@@ -114,7 +115,7 @@ fn createHost(app: *App) !*Window {
         ex_style,
         App.window_class_name,
         L("Ghostty"),
-        if (app.config.@"window-decoration" == .none) style & ~ws_caption else style,
+        style,
         c.CW_USEDEFAULT,
         c.CW_USEDEFAULT,
         c.CW_USEDEFAULT,
@@ -128,6 +129,9 @@ fn createHost(app: *App) !*Window {
         return error.CreateWindowFailed;
     };
     errdefer _ = c.DestroyWindow(hwnd);
+
+    // CreateWindowEx always adds the caption, so remove it afterwards.
+    if (app.config.@"window-decoration" == .none) self.toggleDecorations();
 
     try app.addWindow(self);
     try self.tab_bar.create(hwnd, app.instance);

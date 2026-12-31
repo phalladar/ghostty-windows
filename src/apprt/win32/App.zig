@@ -214,7 +214,10 @@ pub fn run(self: *App) !void {
     log.debug("entering message loop", .{});
     defer log.debug("exiting message loop", .{});
 
-    if (self.windows.items.len == 0) self.quit();
+    if (self.windows.items.len == 0) {
+        // Without a first window we wait for a new-window request.
+        if (self.config.@"initial-window") self.quit() else self.armQuitTimer();
+    }
 
     var msg: c.MSG = .{};
     while (c.GetMessageW(&msg, null, 0, 0) > 0) {

@@ -59,6 +59,7 @@ key_sequence: std.ArrayList(u8) = .empty,
 key_tables: std.ArrayList([]const u8) = .empty,
 
 /// State to decide if a size change shows the resize overlay.
+/// When we were ready to be shown. No resize label appears just after this.
 created_ms: u64 = 0,
 focused_ms: u64 = 0,
 overlay_size: apprt.SurfaceSize = .{ .width = 0, .height = 0 },
@@ -86,7 +87,7 @@ pub fn create(
         .core_surface = undefined,
         .app = app,
         .window = window,
-        .created_ms = c.GetTickCount64(),
+        .created_ms = std.math.maxInt(u64),
     };
 
     const hwnd = c.CreateWindowExW(
@@ -137,6 +138,7 @@ pub fn create(
     self.core_surface.sizeCallback(self.size) catch |err| {
         log.warn("error in size callback err={}", .{err});
     };
+    self.created_ms = c.GetTickCount64();
 
     return self;
 }
