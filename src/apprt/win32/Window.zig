@@ -381,7 +381,7 @@ fn spawnWindow(self: *Window, index: usize, drop: ?c.POINT, grab: i32, live: boo
     _ = c.AdjustWindowRectExForDpi(&frame, currentStyle(hwnd), .FALSE, ex_style, dpi);
 
     const content = self.contentRect(self.tabs.items.len);
-    const target = createHost(self.app) catch |err| {
+    const target = createHost(self.app, false) catch |err| {
         log.warn("error creating window for tab err={}", .{err});
         return null;
     };
