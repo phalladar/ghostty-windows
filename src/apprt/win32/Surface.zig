@@ -17,6 +17,7 @@ const ime = @import("ime.zig");
 const Overlay = @import("Overlay.zig");
 const Search = @import("Search.zig");
 const Scrollbar = @import("Scrollbar.zig");
+const Inspector = @import("Inspector.zig");
 const hotkeys = @import("hotkeys.zig");
 const quickpkg = @import("quick.zig");
 
@@ -58,6 +59,7 @@ key_overlay: Overlay = .{},
 readonly_overlay: Overlay = .{},
 search: Search = .{},
 scrollbar: Scrollbar = .{},
+inspector: Inspector = .{},
 link_url: ?[]const u8 = null,
 key_sequence: std.ArrayList(u8) = .empty,
 key_tables: std.ArrayList([]const u8) = .empty,
@@ -170,6 +172,7 @@ pub fn create(
 
 pub fn deinit(self: *Surface) void {
     if (!self.initialized) return;
+    self.inspector.close();
     self.initialized = false;
     self.app.core_app.deleteSurface(self);
     self.core_surface.deinit();
@@ -371,6 +374,7 @@ fn layoutOverlays(self: *Surface) void {
 
 /// The window that gets the keyboard when our terminal window is activated.
 pub fn focusTarget(self: *const Surface) ?c.HWND {
+    if (self.inspector.focused) return self.inspector.hwnd;
     if (self.search.active and self.search.focused) return self.search.field;
     return self.hwnd;
 }
@@ -531,6 +535,7 @@ const MenuItem = enum(u16) {
     split_up,
     close,
     reset,
+    inspector,
     readonly,
     tab_title,
     terminal_title,
@@ -545,6 +550,7 @@ const MenuItem = enum(u16) {
             .split_up => .{ .new_split = .up },
             .close => .close_surface,
             .reset => .reset,
+            .inspector => .{ .inspector = .toggle },
             .readonly => .toggle_readonly,
             .tab_title => .prompt_tab_title,
             .terminal_title => .prompt_surface_title,
@@ -571,6 +577,7 @@ fn showContextMenu(self: *Surface) void {
         .{ .item = .close, .text = L("Close Split") },
         .{ .item = null },
         .{ .item = .reset, .text = L("Reset Terminal") },
+        .{ .item = .inspector, .text = L("Toggle Terminal Inspector") },
         .{ .item = .readonly, .text = L("Terminal Read-only") },
         .{ .item = null },
         .{ .item = .tab_title, .text = L("Change Tab Title...") },
@@ -1143,6 +1150,7 @@ pub fn wndProc(
 
         c.WM_SETFOCUS => {
             self.search.focused = false;
+            self.inspector.focused = false;
             self.focusChanged(true);
             self.window.surfaceFocused(self);
             return 0;

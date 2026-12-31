@@ -241,7 +241,6 @@ fn sortKey(ch: u8) u8 {
 fn supported(action: input.Binding.Action) bool {
     return switch (action) {
         .check_for_updates,
-        .inspector,
         .show_gtk_inspector,
         .show_on_screen_keyboard,
         .toggle_secure_input,

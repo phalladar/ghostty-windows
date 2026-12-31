@@ -13,6 +13,7 @@ const TabBar = @import("TabBar.zig");
 const Overlay = @import("Overlay.zig");
 const Search = @import("Search.zig");
 const Scrollbar = @import("Scrollbar.zig");
+const Inspector = @import("Inspector.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const clipboard = @import("clipboard.zig");
 const taskbarpkg = @import("taskbar.zig");
@@ -32,6 +33,7 @@ pub const tab_bar_class_name = L("GhosttyTabBar");
 pub const overlay_class_name = L("GhosttyOverlay");
 pub const search_class_name = L("GhosttySearch");
 pub const scrollbar_class_name = L("GhosttyScrollbar");
+pub const inspector_class_name = L("GhosttyInspector");
 pub const palette_class_name = L("GhosttyCommandPalette");
 
 const WM_GHOSTTY_TICK = c.WM_APP + 1;
@@ -204,6 +206,16 @@ fn registerClasses(instance: ?c.HINSTANCE) !void {
     if (c.RegisterClassExW(&scrollbar_wc) == 0) return error.RegisterClassFailed;
     errdefer _ = c.UnregisterClassW(scrollbar_class_name, instance);
 
+    const inspector_wc: c.WNDCLASSEXW = .{
+        .style = c.CS_OWNDC,
+        .lpfnWndProc = Inspector.wndProc,
+        .hInstance = instance,
+        .hCursor = cursor,
+        .lpszClassName = inspector_class_name,
+    };
+    if (c.RegisterClassExW(&inspector_wc) == 0) return error.RegisterClassFailed;
+    errdefer _ = c.UnregisterClassW(inspector_class_name, instance);
+
     const palette_wc: c.WNDCLASSEXW = .{
         .lpfnWndProc = CommandPalette.wndProc,
         .hInstance = instance,
@@ -215,6 +227,7 @@ fn registerClasses(instance: ?c.HINSTANCE) !void {
 
 fn unregisterClasses(instance: ?c.HINSTANCE) void {
     _ = c.UnregisterClassW(palette_class_name, instance);
+    _ = c.UnregisterClassW(inspector_class_name, instance);
     _ = c.UnregisterClassW(scrollbar_class_name, instance);
     _ = c.UnregisterClassW(search_class_name, instance);
     _ = c.UnregisterClassW(overlay_class_name, instance);
@@ -789,6 +802,16 @@ pub fn performAction(
         .scrollbar => {
             const surface = targetSurface(target) orelse return false;
             surface.scrollbar.update(surface, value);
+        },
+
+        .inspector => {
+            const surface = targetSurface(target) orelse return false;
+            surface.inspector.control(surface, value);
+        },
+
+        .render_inspector => {
+            const surface = targetSurface(target) orelse return false;
+            surface.inspector.refresh();
         },
 
         .toggle_command_palette => {

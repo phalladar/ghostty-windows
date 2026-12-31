@@ -506,6 +506,7 @@ fn adopt(self: *Window, tree: *const SplitView.Tree) void {
         if (surface.window == self) continue;
         surface.window = self;
         if (surface.hwnd) |h| _ = c.SetParent(h, hwnd);
+        surface.inspector.reparent(hwnd);
         if (surface.content_scale.x != scale) surface.dpiChanged(dpi);
         surface.refresh();
     }
@@ -525,6 +526,8 @@ fn park(self: *Window, tree: *const SplitView.Tree, keep: ?*const SplitView.Tree
         _ = c.ShowWindow(h, c.SW_HIDE);
         surface.setVisible(false);
         _ = c.SetParent(h, parking_hwnd);
+        surface.inspector.hide();
+        surface.inspector.reparent(parking_hwnd);
     }
 }
 
@@ -1334,6 +1337,17 @@ fn tabBarHeight(self: *const Window) i32 {
     return if (self.tabBarVisible(self.tabs.items.len)) self.tab_bar.height() else 0;
 }
 
+/// Place everything again after a terminal's inspector changed.
+pub fn relayout(self: *Window) void {
+    self.layout();
+}
+
+/// The part of the window that a terminal in the active tab shares with its
+/// inspector.
+pub fn leafRect(self: *const Window, surface: *const Surface) ?c.RECT {
+    return self.split_view.rectOf(surface);
+}
+
 fn layout(self: *Window) void {
     const hwnd = self.hwnd orelse return;
     var client: c.RECT = .{};
@@ -1409,8 +1423,9 @@ fn placeTab(
     while (it.next()) |entry| {
         const surface = entry.view;
         const child = surface.hwnd orelse continue;
-        const rect = self.split_view.rectOf(surface);
-        const show = active and rect != null;
+        const leaf = self.split_view.rectOf(surface);
+        const show = active and leaf != null;
+        const rect = if (minimized) leaf else surface.inspector.place(leaf, show);
         var flags: c.UINT = c.SWP_NOZORDER | c.SWP_NOACTIVATE;
         if (rect == null or minimized) flags |= c.SWP_NOMOVE | c.SWP_NOSIZE;
         if (show != isShown(child)) {
