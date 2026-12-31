@@ -355,7 +355,7 @@ pub const Context = struct {
         _ = DescribePixelFormat(hdc, format, @sizeOf(PIXELFORMATDESCRIPTOR), &pfd);
         if (!SetPixelFormat(hdc, format, &pfd).toBool()) return error.WglSetPixelFormatFailed;
 
-        const flags: c_int = if (builtin.mode == .Debug) WGL_CONTEXT_DEBUG_BIT_ARB else 0;
+        const flags: c_int = if (builtin.mode == .debug) WGL_CONTEXT_DEBUG_BIT_ARB else 0;
         const context_attribs = [_]c_int{
             WGL_CONTEXT_MAJOR_VERSION_ARB, 4,
             WGL_CONTEXT_MINOR_VERSION_ARB, 3,
@@ -436,7 +436,7 @@ fn packSize(width: u32, height: u32) u64 {
 }
 
 test "wgl context" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
 
     const class_name = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyWglTest");
     const instance: ?HINSTANCE = @ptrCast(GetModuleHandleW(null));

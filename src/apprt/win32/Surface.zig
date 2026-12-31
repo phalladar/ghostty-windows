@@ -5,6 +5,7 @@ const apprt = @import("../../apprt.zig");
 const global = @import("../../global.zig");
 const CoreSurface = @import("../../Surface.zig");
 const input = @import("../../input.zig");
+const renderer = @import("../../renderer.zig");
 const terminal = @import("../../terminal/main.zig");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
@@ -165,7 +166,7 @@ pub fn present(self: *Surface) void {
 
 pub fn setTitle(self: *Surface, title: [:0]const u8) !void {
     const alloc = self.app.core_app.alloc;
-    const copy = try alloc.dupeZ(u8, title);
+    const copy = try alloc.dupeSentinel(u8, title, 0);
     if (self.title) |v| alloc.free(v);
     self.title = copy;
     self.window.surfaceTitleChanged(self);
@@ -181,7 +182,7 @@ pub fn getEffectiveTitle(self: *Surface) ?[:0]const u8 {
 
 pub fn setTitleOverride(self: *Surface, title: [:0]const u8) !void {
     const alloc = self.app.core_app.alloc;
-    const copy: ?[:0]const u8 = if (title.len == 0) null else try alloc.dupeZ(u8, title);
+    const copy: ?[:0]const u8 = if (title.len == 0) null else try alloc.dupeSentinel(u8, title, 0);
     if (self.title_override) |v| alloc.free(v);
     self.title_override = copy;
     self.window.surfaceTitleChanged(self);
@@ -244,7 +245,7 @@ pub fn refresh(self: *Surface) void {
 
 pub fn presentFresh(self: *Surface, timeout_ms: u32) bool {
     if (!self.initialized) return true;
-    self.core_surface.renderer.api.provider.presented_size.store(0, .release);
+    self.core_surface.renderer.api.context.presented_size.store(0, .release);
     self.refresh();
     return self.waitPresented(timeout_ms);
 }
@@ -254,7 +255,7 @@ pub fn waitPresented(self: *Surface, timeout_ms: u32) bool {
     const hwnd = self.hwnd orelse return true;
     if (!c.IsWindowVisible(hwnd).toBool()) return true;
     if (self.size.width == 0 or self.size.height == 0) return true;
-    return self.core_surface.renderer.api.provider.waitPresented(
+    return self.core_surface.renderer.api.context.waitPresented(
         self.size.width,
         self.size.height,
         timeout_ms,
@@ -353,7 +354,7 @@ fn mouseButton(
     if (state == .press and button == .left) _ = c.SetFocus(hwnd);
     self.mouseMove(wparam, lparam);
 
-    const bit = @as(u16, 1) << @intCast(@intFromEnum(button));
+    const bit = @as(u16, 1) << @intCast(@backingInt(button));
     switch (state) {
         .press => {
             if (self.mouse_buttons == 0) _ = c.SetCapture(hwnd);
@@ -383,7 +384,7 @@ fn captureLost(self: *Surface) void {
     if (c.GetKeyState(c.VK_CONTROL) < 0) wparam |= c.MK_CONTROL;
     const mods = mouseMods(wparam);
     for (std.enums.values(input.MouseButton)) |button| {
-        const bit = @as(u16, 1) << @intCast(@intFromEnum(button));
+        const bit = @as(u16, 1) << @intCast(@backingInt(button));
         if (buttons & bit == 0) continue;
         _ = self.core_surface.mouseButtonCallback(.release, button, mods) catch |err| {
             log.warn("error in mouse button callback err={}", .{err});
@@ -546,7 +547,7 @@ fn confirmClipboard(self: *Surface, prompt: ClipboardPrompt, text: []const u8) b
     var end = @min(text.len, 1024);
     while (end < text.len and end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
     const ellipsis = if (end < text.len) "\n…" else "";
-    const message = std.fmt.allocPrint(alloc, "{s}\n\n{s}{s}", .{ body, text[0..end], ellipsis }) catch return false;
+    const message = alloc.print("{s}\n\n{s}{s}", .{ body, text[0..end], ellipsis }) catch return false;
     defer alloc.free(message);
     const wide = clipboard.utf16FromUtf8(alloc, message) catch return false;
     defer alloc.free(wide);
@@ -563,6 +564,12 @@ fn confirmClipboard(self: *Surface, prompt: ClipboardPrompt, text: []const u8) b
 pub fn defaultTermioEnv(self: *Surface) !std.process.Environ.Map {
     _ = self;
     return try global.environMap();
+}
+
+pub fn renderDeviceOptions(self: *const Surface) !renderer.Device.Options {
+    // WGL contexts come from the window itself, so there is nothing to pass.
+    _ = self;
+    return .{};
 }
 
 pub fn skipTranslate(msg: *const c.MSG) bool {

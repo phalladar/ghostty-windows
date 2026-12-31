@@ -21,7 +21,7 @@ pub fn install(
     alloc: Allocator,
     environ_map: *const std.process.Environ.Map,
 ) !void {
-    if (comptime builtin.os.tag != .windows) return;
+    if (comptime builtin.target.os.tag != .windows) return;
 
     const crash_dir = try dir.defaultDir(io, alloc, environ_map);
     defer alloc.free(crash_dir.path);
@@ -40,12 +40,12 @@ pub fn install(
 
     log.debug("minidump handler installed dir={s}", .{crash_dir.path});
 
-    if (comptime builtin.mode == .Debug) debugCrash(environ_map);
+    if (comptime builtin.mode == .debug) debugCrash(environ_map);
 }
 
 pub fn panic(msg: []const u8, first_trace_addr: ?usize) noreturn {
     @branchHint(.cold);
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         var context: windows.CONTEXT = undefined;
         windows.RtlCaptureContext(&context);
         var record: windows.EXCEPTION_RECORD = undefined;
@@ -86,7 +86,7 @@ fn write(info: *windows.EXCEPTION_POINTERS, msg: ?[]const u8) void {
     var st: windows.SYSTEMTIME = undefined;
     windows.exp.kernel32.GetSystemTime(&st);
     var name_buf: [64]u8 = undefined;
-    const name = std.fmt.bufPrint(
+    const name = std.mem.print(
         &name_buf,
         "\\{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}.",
         .{
@@ -153,7 +153,7 @@ fn debugCrash(environ_map: *const std.process.Environ.Map) void {
 }
 
 test "MINIDUMP_EXCEPTION_INFORMATION layout" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const T = windows.MINIDUMP_EXCEPTION_INFORMATION;
     try std.testing.expectEqual(4, @offsetOf(T, "ExceptionPointers"));
     try std.testing.expectEqual(12, @offsetOf(T, "ClientPointers"));

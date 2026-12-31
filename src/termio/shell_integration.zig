@@ -101,8 +101,8 @@ test "force shell" {
     var env = EnvMap.init(alloc);
     defer env.deinit();
 
-    inline for (@typeInfo(Shell).@"enum".fields) |field| {
-        const shell = @field(Shell, field.name);
+    inline for (@typeInfo(Shell).@"enum".field_names) |field| {
+        const shell = @field(Shell, field);
 
         var res: TmpResourcesDir = try .init(shell);
         defer res.deinit();
@@ -148,7 +148,7 @@ fn detectShell(alloc: Allocator, command: config.Command) !?Shell {
     var exe_buf: [16]u8 = undefined;
     const exe = exe: {
         const base = std.fs.path.basename(arg0);
-        if (comptime builtin.os.tag != .windows) break :exe base;
+        if (comptime builtin.target.os.tag != .windows) break :exe base;
         const stem = if (std.ascii.endsWithIgnoreCase(base, ".exe"))
             base[0 .. base.len - ".exe".len]
         else
@@ -179,7 +179,7 @@ fn detectShell(alloc: Allocator, command: config.Command) !?Shell {
     if (std.mem.eql(u8, "nu", exe)) return .nushell;
     if (std.mem.eql(u8, "zsh", exe)) return .zsh;
 
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         if (std.mem.eql(u8, "pwsh", exe)) return .pwsh;
         if (std.mem.eql(u8, "powershell", exe)) return .pwsh;
         if (std.mem.eql(u8, "cmd", exe)) return .cmd;
@@ -206,7 +206,7 @@ test detectShell {
     try testing.expectEqual(.bash, try detectShell(alloc, .{ .shell = "bash -c 'command'" }));
     try testing.expectEqual(.bash, try detectShell(alloc, .{ .shell = "\"/a b/bash\"" }));
 
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         try testing.expectEqual(.bash, try detectShell(alloc, .{ .shell = "bash.exe" }));
         try testing.expectEqual(.bash, try detectShell(alloc, .{ .shell = "\"C:/Program Files/Git/bin/bash.exe\" --login" }));
         try testing.expectEqual(.nushell, try detectShell(alloc, .{ .direct = &.{"C:\\tools\\Nu.EXE"} }));
@@ -232,10 +232,10 @@ pub fn setupFeatures(
     features: config.ShellIntegrationFeatures,
     cursor_blink: bool,
 ) !void {
-    const fields = @typeInfo(@TypeOf(features)).@"struct".fields;
+    const field_names = @typeInfo(@TypeOf(features)).@"struct".field_names;
     const capacity: usize = capacity: {
-        comptime var n: usize = fields.len - 1; // commas
-        inline for (fields) |field| n += field.name.len;
+        comptime var n: usize = field_names.len - 1; // commas
+        inline for (field_names) |name| n += name.len;
         n += ":steady".len; // cursor value
         break :capacity n;
     };
@@ -245,9 +245,8 @@ pub fn setupFeatures(
 
     // Sort the fields so that the output is deterministic. This is
     // done at comptime so it has no runtime cost
-    const fields_sorted: [fields.len][]const u8 = comptime fields: {
-        var fields_sorted: [fields.len][]const u8 = undefined;
-        for (fields, 0..) |field, i| fields_sorted[i] = field.name;
+    const fields_sorted: [field_names.len][]const u8 = comptime fields: {
+        var fields_sorted: [field_names.len][]const u8 = field_names.*;
         std.mem.sortUnstable(
             []const u8,
             &fields_sorted,
@@ -343,8 +342,9 @@ fn setupBash(
     resource_dir: []const u8,
     env: *EnvMap,
 ) !?config.Command {
-    var stack_fallback = std.heap.stackFallback(4096, alloc);
-    var cmd = internal_os.shell.ShellCommandBuilder.init(stack_fallback.get());
+    var stack_fallback_buf: [4096]u8 = undefined;
+    var stack_fallback: std.heap.BufferFirstAllocator = .init(&stack_fallback_buf, alloc);
+    var cmd = internal_os.shell.ShellCommandBuilder.init(stack_fallback.allocator());
     defer cmd.deinit();
 
     // Iterator that yields each argument in the original command line.
@@ -409,8 +409,8 @@ fn setupBash(
     }
 
     // Set our new ENV to point to our integration script.
-    var script_path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const script_path = try std.fmt.bufPrint(
+    var script_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const script_path = try std.mem.print(
         &script_path_buf,
         "{s}/shell-integration/bash/ghostty.bash",
         .{resource_dir},
@@ -436,8 +436,8 @@ fn setupBash(
         defer environ_map.deinit();
         var home_buf: [1024]u8 = undefined;
         if (try homedir.home(global.io(), &environ_map, &home_buf)) |home| {
-            var histfile_buf: [std.fs.max_path_bytes]u8 = undefined;
-            const histfile = try std.fmt.bufPrint(
+            var histfile_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            const histfile = try std.mem.print(
                 &histfile_buf,
                 "{s}/.bash_history",
                 .{home},
@@ -448,7 +448,7 @@ fn setupBash(
     }
 
     // Return a copy of our modified command line to use as the shell command.
-    return .{ .shell = try alloc.dupeZ(u8, cmd.buffer.written()) };
+    return .{ .shell = try alloc.dupeSentinel(u8, cmd.buffer.written(), 0) };
 }
 
 test "bash" {
@@ -467,9 +467,9 @@ test "bash" {
     try testing.expectEqualStrings("bash --posix", command.?.shell);
     try testing.expectEqualStrings("1", env.get("GHOSTTY_BASH_INJECT").?);
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectEqualStrings(
-        try std.fmt.bufPrint(&path_buf, "{s}/ghostty.bash", .{res.shell_path}),
+        try std.mem.print(&path_buf, "{s}/ghostty.bash", .{res.shell_path}),
         env.get("ENV").?,
     );
 }
@@ -606,9 +606,9 @@ test "bash: ENV" {
     _ = try setupBash(alloc, .{ .shell = "bash" }, res.path, &env);
     try testing.expectEqualStrings("env.sh", env.get("GHOSTTY_BASH_ENV").?);
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectEqualStrings(
-        try std.fmt.bufPrint(&path_buf, "{s}/ghostty.bash", .{res.shell_path}),
+        try std.mem.print(&path_buf, "{s}/ghostty.bash", .{res.shell_path}),
         env.get("ENV").?,
     );
 }
@@ -669,10 +669,10 @@ fn setupXdgDataDirs(
     resource_dir: []const u8,
     env: *EnvMap,
 ) !bool {
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
 
     // Get our path to the shell integration directory.
-    const integ_path = try std.fmt.bufPrint(
+    const integ_path = try std.mem.print(
         &path_buf,
         "{s}/shell-integration",
         .{resource_dir},
@@ -697,8 +697,9 @@ fn setupXdgDataDirs(
     // 4K is a reasonable size for this for most cases. However, env
     // vars can be significantly larger so if we have to we fall
     // back to a heap allocated value.
-    var stack_alloc_state = std.heap.stackFallback(4096, alloc);
-    const stack_alloc = stack_alloc_state.get();
+    var stack_alloc_state_buf: [4096]u8 = undefined;
+    var stack_alloc_state: std.heap.BufferFirstAllocator = .init(&stack_alloc_state_buf, alloc);
+    const stack_alloc = stack_alloc_state.allocator();
 
     // If no XDG_DATA_DIRS set use the default value as specified.
     // This ensures that the default directories aren't lost by setting
@@ -727,7 +728,7 @@ fn prependEnv(
     // If there is no prior value, we return it as-is
     if (current.len == 0) return try alloc.dupe(u8, value);
 
-    return try std.fmt.allocPrint(alloc, "{s}{c}{s}", .{
+    return try alloc.print("{s}{c}{s}", .{
         value,
         std.fs.path.delimiter,
         current,
@@ -735,7 +736,7 @@ fn prependEnv(
 }
 
 test "xdg: empty XDG_DATA_DIRS" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     const testing = std.testing;
 
@@ -751,19 +752,19 @@ test "xdg: empty XDG_DATA_DIRS" {
 
     try testing.expect(try setupXdgDataDirs(alloc, res.path, &env));
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectEqualStrings(
-        try std.fmt.bufPrint(&path_buf, "{s}/shell-integration", .{res.path}),
+        try std.mem.print(&path_buf, "{s}/shell-integration", .{res.path}),
         env.get("GHOSTTY_SHELL_INTEGRATION_XDG_DIR").?,
     );
     try testing.expectEqualStrings(
-        try std.fmt.bufPrint(&path_buf, "{s}/shell-integration:/usr/local/share:/usr/share", .{res.path}),
+        try std.mem.print(&path_buf, "{s}/shell-integration:/usr/local/share:/usr/share", .{res.path}),
         env.get("XDG_DATA_DIRS").?,
     );
 }
 
 test "xdg: existing XDG_DATA_DIRS" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     const testing = std.testing;
 
@@ -781,13 +782,13 @@ test "xdg: existing XDG_DATA_DIRS" {
 
     try testing.expect(try setupXdgDataDirs(alloc, res.path, &env));
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectEqualStrings(
-        try std.fmt.bufPrint(&path_buf, "{s}/shell-integration", .{res.path}),
+        try std.mem.print(&path_buf, "{s}/shell-integration", .{res.path}),
         env.get("GHOSTTY_SHELL_INTEGRATION_XDG_DIR").?,
     );
     try testing.expectEqualStrings(
-        try std.fmt.bufPrint(&path_buf, "{s}/shell-integration:/opt/share", .{res.path}),
+        try std.mem.print(&path_buf, "{s}/shell-integration:/opt/share", .{res.path}),
         env.get("XDG_DATA_DIRS").?,
     );
 }
@@ -828,8 +829,9 @@ fn setupNushell(
     // of the later checks abort the rest of our automatic integration.
     if (!try setupXdgDataDirs(alloc, resource_dir, env)) return null;
 
-    var stack_fallback = std.heap.stackFallback(4096, alloc);
-    var cmd = internal_os.shell.ShellCommandBuilder.init(stack_fallback.get());
+    var stack_fallback_buf: [4096]u8 = undefined;
+    var stack_fallback: std.heap.BufferFirstAllocator = .init(&stack_fallback_buf, alloc);
+    var cmd = internal_os.shell.ShellCommandBuilder.init(stack_fallback.allocator());
     defer cmd.deinit();
 
     // Iterator that yields each argument in the original command line.
@@ -880,7 +882,7 @@ fn setupNushell(
     }
 
     // Return a copy of our modified command line to use as the shell command.
-    return .{ .shell = try alloc.dupeZ(u8, cmd.buffer.written()) };
+    return .{ .shell = try alloc.dupeSentinel(u8, cmd.buffer.written(), 0) };
 }
 
 test "nushell" {
@@ -898,14 +900,14 @@ test "nushell" {
     const command = try setupNushell(alloc, .{ .shell = "nu" }, res.path, &env);
     try testing.expectEqualStrings("nu --execute 'use ghostty *'", command.?.shell);
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectEqualStrings(
-        try std.fmt.bufPrint(&path_buf, "{s}/shell-integration", .{res.path}),
+        try std.mem.print(&path_buf, "{s}/shell-integration", .{res.path}),
         env.get("GHOSTTY_SHELL_INTEGRATION_XDG_DIR").?,
     );
     try testing.expectStringStartsWith(
         env.get("XDG_DATA_DIRS").?,
-        try std.fmt.bufPrint(&path_buf, "{s}/shell-integration", .{res.path}),
+        try std.mem.print(&path_buf, "{s}/shell-integration", .{res.path}),
     );
 }
 
@@ -969,8 +971,8 @@ fn setupZsh(
     }
 
     // Set our new ZDOTDIR to point to our shell resource directory.
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const integ_path = try std.fmt.bufPrint(
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const integ_path = try std.mem.print(
         &path_buf,
         "{s}/shell-integration/zsh",
         .{resource_dir},
@@ -1059,22 +1061,21 @@ fn setupPwsh(
     defer iter.deinit();
 
     const exe = iter.next() orelse return null;
-    try args.append(alloc, try alloc.dupeZ(u8, exe));
+    try args.append(alloc, try alloc.dupeSentinel(u8, exe, 0));
 
     while (iter.next()) |arg| {
-        try args.append(alloc, try alloc.dupeZ(u8, arg));
+        try args.append(alloc, try alloc.dupeSentinel(u8, arg, 0));
         switch (classifyPwshArg(arg)) {
             .unsupported => return null,
             .flag => {},
             .value => if (iter.next()) |value| {
-                try args.append(alloc, try alloc.dupeZ(u8, value));
+                try args.append(alloc, try alloc.dupeSentinel(u8, value, 0));
             },
         }
     }
 
     const sep = std.fs.path.sep_str;
-    const script_path = try std.fmt.allocPrint(
-        alloc,
+    const script_path = try alloc.print(
         "{s}" ++ sep ++ "shell-integration" ++ sep ++ "powershell" ++ sep ++ "ghostty.ps1",
         .{resource_dir},
     );
@@ -1174,8 +1175,7 @@ test "pwsh" {
     defer res.deinit();
 
     const sep = std.fs.path.sep_str;
-    const script = try std.fmt.allocPrint(
-        alloc,
+    const script = try alloc.print(
         ". '{s}" ++ sep ++ "shell-integration" ++ sep ++ "powershell" ++ sep ++ "ghostty.ps1'",
         .{res.path},
     );
@@ -1274,8 +1274,7 @@ fn setupCmd(
 ) !?config.Command {
     const prompt = env.get("PROMPT") orelse "$P$G";
     if (std.mem.indexOf(u8, prompt, "]133;") == null) {
-        try env.put("PROMPT", try std.fmt.allocPrint(
-            alloc,
+        try env.put("PROMPT", try alloc.print(
             "$E]133;D$E\\$E]133;A$E\\{s}$E]133;B$E\\",
             .{prompt},
         ));
@@ -1322,8 +1321,8 @@ const TmpResourcesDir = struct {
         var tmp_dir = std.testing.tmpDir(.{});
         errdefer tmp_dir.cleanup();
 
-        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const relative_shell_path = try std.fmt.bufPrint(
+        var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const relative_shell_path = try std.mem.print(
             &path_buf,
             "shell-integration/{s}",
             .{switch (shell) {
@@ -1336,8 +1335,7 @@ const TmpResourcesDir = struct {
         const path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
         errdefer std.testing.allocator.free(path);
 
-        const shell_path = try std.fmt.allocPrint(
-            std.testing.allocator,
+        const shell_path = try std.testing.allocator.print(
             "{s}/{s}",
             .{ path, relative_shell_path },
         );

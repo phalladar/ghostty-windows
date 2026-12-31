@@ -25,7 +25,7 @@ const MainReturn = switch (build_config.artifact) {
 };
 
 pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
-    if (comptime builtin.os.tag == .windows) attachConsole(minimal.args);
+    if (comptime builtin.target.os.tag == .windows) attachConsole(minimal.args);
 
     // We first start by initializing our global state. This will setup
     // process-level state we need to run the terminal. The reason we use
@@ -61,7 +61,7 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
     defer global.deinit();
     const alloc = global.alloc();
 
-    if (comptime builtin.mode == .Debug) {
+    if (comptime builtin.mode == .debug) {
         std.log.warn("This is a debug build. Performance will be very poor.", .{});
         std.log.warn("You should only use a debug build for developing Ghostty.", .{});
         std.log.warn("Otherwise, please rebuild in a release mode.", .{});
@@ -118,7 +118,7 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
 }
 
 fn attachConsole(args: std.process.Args) void {
-    const want = builtin.mode == .Debug or
+    const want = builtin.mode == .debug or
         if (cli.action.detectArgs(
             cli.ghostty.Action,
             std.heap.page_allocator,
@@ -163,7 +163,7 @@ fn logFn(
 
     stderr: {
         // don't log debug messages to stderr unless we are a debug build
-        if (comptime builtin.mode != .Debug and level == .debug) break :stderr;
+        if (comptime builtin.mode != .debug and level == .debug) break :stderr;
 
         // skip if we are not logging to stderr
         if (!global.logging().stderr) break :stderr;
@@ -211,7 +211,7 @@ fn macosLogger(comptime scope: @TypeOf(.EnumLiteral)) *macos.os.Log {
     return created;
 }
 
-pub const panic = std.debug.FullPanic(switch (builtin.os.tag) {
+pub const panic = std.debug.FullPanic(switch (builtin.target.os.tag) {
     .windows => @import("crash/main.zig").minidump.panic,
     else => std.debug.defaultPanic,
 });
@@ -224,7 +224,7 @@ pub const std_options: std.Options = .{
     // calculate and we want to make sure they're optimized out in
     // builds.
     .log_level = switch (builtin.mode) {
-        .Debug => .debug,
+        .debug => .debug,
         else => .info,
     },
 

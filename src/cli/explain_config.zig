@@ -83,7 +83,7 @@ pub fn run(alloc: Allocator) !u8 {
         try stderr_writer.interface.writeAll("Usage: ghostty +explain-config <option>\n");
         try stderr_writer.interface.writeAll("       ghostty +explain-config --option=<option>\n");
         try stderr_writer.interface.writeAll("       ghostty +explain-config --keybind=<action>\n");
-        if (comptime builtin.os.tag == .windows)
+        if (comptime builtin.target.os.tag == .windows)
             try stderr_writer.interface.flush()
         else
             try stderr_writer.end();

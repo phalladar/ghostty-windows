@@ -70,11 +70,11 @@ test {
     _ = uri;
     _ = shell;
 
-    if (comptime builtin.os.tag == .linux) {
+    if (comptime builtin.target.os.tag == .linux) {
         _ = kernel_info;
-    } else if (comptime builtin.os.tag == .windows) {
+    } else if (comptime builtin.target.os.tag == .windows) {
         _ = openpkg;
-    } else if (comptime builtin.os.tag.isDarwin()) {
+    } else if (comptime builtin.target.os.tag.isDarwin()) {
         _ = mach;
         _ = macos;
     }

@@ -14,11 +14,15 @@ const rendererpkg = @import("../renderer.zig");
 const Renderer = rendererpkg.GenericRenderer(OpenGL);
 const wgl = @import("opengl/wgl.zig");
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 const Dmabuf = if (is_windows) struct {
     pub fn deinit(_: @This()) void {}
 } else @import("Dmabuf.zig");
+pub const Device = if (is_windows)
+    @import("opengl/WglDevice.zig")
+else
+    @import("opengl/Device.zig");
 
 pub const GraphicsAPI = OpenGL;
 pub const Target = @import("opengl/Target.zig");
@@ -50,52 +54,38 @@ alloc: std.mem.Allocator,
 /// Alpha blending mode
 blending: configpkg.Config.AlphaBlending,
 
-provider: Provider,
+/// The shared render device.
+device: *const Device,
 
-const Provider = if (is_windows) wgl.Context else struct {
-    egl_display: *gl.egl.Display,
-    egl_context: *gl.egl.Context,
-};
+/// The surface-scoped context: WGL on Windows, EGL everywhere else.
+context: Context,
 
-pub fn init(alloc: Allocator, opts: rendererpkg.Options) !OpenGL {
+const Context = if (is_windows) wgl.Context else *gl.egl.Context;
+
+pub fn init(
+    alloc: Allocator,
+    device: *const Device,
+    opts: rendererpkg.Options,
+) !OpenGL {
     if (comptime is_windows) {
         const hwnd = opts.rt_surface.hwnd orelse return error.SurfaceNotRealized;
         return .{
             .alloc = alloc,
             .blending = opts.config.blending,
-            .provider = try wgl.Context.init(hwnd, opts.config.vsync),
+            .device = device,
+            .context = try wgl.Context.init(hwnd, opts.config.vsync),
         };
     }
 
-    try egl.load();
+    const display = device.display;
 
-    const display: *egl.Display = try .init(egl.c.EGL_DEFAULT_DISPLAY);
-
-    log.info("EGL vendor={s}", .{display.queryString(.vendor) orelse "(unknown)"});
-    log.info("EGL extensions={s}", .{display.queryString(.extensions) orelse "(unknown)"});
-
+    // Bind to OpenGL API explicitly before we create the context,
+    // as otherwise it might fallback to OpenGL ES
     try egl.bindApi(egl.c.EGL_OPENGL_API);
 
-    // Choose a config. We need a config that is renderable with
-    // OpenGL and a RGBA8 color buffer.
-    const config = egl.Config.choose(display, &.{
-        // EGL_SURFACE_TYPE defaults to EGL_WINDOW_BIT even though
-        // we are rendering exclusively through surfaceless mode.
-        // This is no problem on Mesa but we need to specify this
-        // explicitly for proprietary Nvidia drivers.
-        egl.c.EGL_SURFACE_TYPE,    0,
-        egl.c.EGL_RENDERABLE_TYPE, egl.c.EGL_OPENGL_BIT,
-        egl.c.EGL_RED_SIZE,        8,
-        egl.c.EGL_GREEN_SIZE,      8,
-        egl.c.EGL_BLUE_SIZE,       8,
-        egl.c.EGL_ALPHA_SIZE,      8,
-    }) catch |err| {
-        log.warn("failed to choose config err={}", .{err});
-        return err;
-    };
-
-    // Create our context.
-    const context = egl.Context.create(display, config, null, &.{
+    // Create our context. Contexts are surface-scoped because a
+    // context can only be current on one thread at a time.
+    const context = egl.Context.create(display, device.config, null, &.{
         egl.c.EGL_CONTEXT_MAJOR_VERSION,       MIN_VERSION_MAJOR,
         egl.c.EGL_CONTEXT_MINOR_VERSION,       MIN_VERSION_MINOR,
         egl.c.EGL_CONTEXT_OPENGL_PROFILE_MASK, egl.c.EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
@@ -117,26 +107,20 @@ pub fn init(alloc: Allocator, opts: rendererpkg.Options) !OpenGL {
     return .{
         .alloc = alloc,
         .blending = opts.config.blending,
-        .provider = .{
-            .egl_display = display,
-            .egl_context = context,
-        },
+        .device = device,
+        .context = context,
     };
 }
 
 pub fn deinit(self: *OpenGL) void {
     if (comptime is_windows) {
-        self.provider.deinit();
+        self.context.deinit();
         self.* = undefined;
         return;
     }
 
-    self.provider.egl_display.releaseCurrent();
-    self.provider.egl_context.destroy(self.provider.egl_display) catch {};
-
-    // Do not destroy the EGL display here as
-    // it is shared across the entire process.
-    // It will get automatically torn down by the OS.
+    self.device.display.releaseCurrent();
+    self.context.destroy(self.device.display) catch {};
     self.* = undefined;
 }
 
@@ -148,7 +132,7 @@ const gl_debug_proc_callconv =
                 gl.c.GLDEBUGPROC,
             ).optional.child,
         ).pointer.child,
-    ).@"fn".calling_convention;
+    ).@"fn".attrs.@"callconv";
 
 fn glDebugMessageCallback(
     src: gl.c.GLenum,
@@ -246,12 +230,12 @@ fn prepareContext(getProcAddress: anytype) !void {
 pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
     _ = surface;
     if (comptime is_windows) {
-        try self.provider.makeCurrent();
+        try self.context.makeCurrent();
         try prepareContext(&wgl.getProcAddress);
         return;
     }
 
-    try self.provider.egl_display.makeCurrent(null, null, self.provider.egl_context);
+    try self.device.display.makeCurrent(null, null, self.context);
     // Load our function pointers for this thread's threadlocal.
     try prepareContext(&gl.egl.getProcAddress);
 }
@@ -266,7 +250,7 @@ pub fn threadExit(self: *OpenGL) void {
         return;
     }
 
-    self.provider.egl_display.releaseCurrent();
+    self.device.display.releaseCurrent();
     gl.glad.unload();
 }
 
@@ -331,23 +315,35 @@ pub fn initTarget(self: *const OpenGL, width: usize, height: usize) !Target {
 /// of the frame and is responsible for freeing it.
 ///
 /// This runs on the render thread.
-pub fn present(self: *OpenGL, target: Target) !?ExportedFrame {
+///
+/// On Windows the frame is presented directly to the window, so there is
+/// nothing to export and this returns null.
+pub fn present(
+    self: *OpenGL,
+    target: Target,
+    presentation_health: rendererpkg.Health,
+) !?ExportedFrame {
     if (comptime is_windows) {
         try presentWindow(self, target);
         return null;
     }
 
-    if (target.exportDmabuf(self.provider.egl_display, self.provider.egl_context)) |dmabuf| {
-        return .{ .dmabuf = dmabuf };
-    } else |_| {
-        // If DMABUFs fail, then use CPU buffers
-        return .{ .memory = .{
-            .width = @intCast(target.width),
-            .height = @intCast(target.height),
-            .pixels = try target.readPixelsAlloc(self.alloc),
-            .alloc = self.alloc,
-        } };
+    // We only export DMABUFs when the apprt can present them.
+    // Otherwise, use CPU buffers.
+    if (presentation_health == .healthy) {
+        if (target.exportDmabuf(self.device.display, self.context)) |dmabuf| {
+            return .{ .dmabuf = dmabuf };
+        } else |_| {
+            log.warn("failed to export DMABUF, falling back to CPU presentation", .{});
+        }
     }
+
+    return .{ .memory = .{
+        .width = @intCast(target.width),
+        .height = @intCast(target.height),
+        .pixels = try target.readPixelsAlloc(self.alloc),
+        .alloc = self.alloc,
+    } };
 }
 
 fn presentWindow(self: *OpenGL, target: Target) !void {
@@ -376,7 +372,7 @@ fn presentWindow(self: *OpenGL, target: Target) !void {
         .nearest,
     );
 
-    try self.provider.swapBuffers(@intCast(target.width), @intCast(target.height));
+    try self.context.swapBuffers(@intCast(target.width), @intCast(target.height));
 }
 
 /// A finished frame exported for presentation by the apprt.

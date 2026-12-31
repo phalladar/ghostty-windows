@@ -70,7 +70,7 @@ pub fn encode(alloc: Allocator, request: Request) Allocator.Error![]u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(alloc);
     try buf.appendSlice(alloc, magic);
-    try buf.append(alloc, @intFromEnum(request.kind));
+    try buf.append(alloc, @backingInt(request.kind));
     try buf.append(alloc, @intFromBool(request.arguments != null));
     try appendInt(alloc, &buf, u64, request.surface_id);
     const args = request.arguments orelse &.{};
@@ -108,7 +108,7 @@ pub fn decode(alloc: Allocator, data: []const u8) DecodeError!Request {
         const s = try r.bytes(len);
         if (std.mem.indexOfScalar(u8, s, 0) != null) return error.Malformed;
         if (!std.unicode.utf8ValidateSlice(s)) return error.Malformed;
-        arg.* = try alloc.dupeZ(u8, s);
+        arg.* = try alloc.dupeSentinel(u8, s, 0);
     }
     if (r.pos != data.len) return error.Malformed;
     return .{
@@ -164,7 +164,7 @@ pub const Overrides = struct {
             } else if (std.mem.cutPrefix(u8, arg, "--working-directory=")) |v| {
                 result.working_directory = v;
             } else if (std.mem.cutPrefix(u8, arg, "--title=")) |v| {
-                result.title = try alloc.dupeZ(u8, std.mem.trim(u8, v, &std.ascii.whitespace));
+                result.title = try alloc.dupeSentinel(u8, std.mem.trim(u8, v, &std.ascii.whitespace), 0);
             }
         }
         return result;
@@ -189,7 +189,7 @@ pub const Overrides = struct {
                 config.@"working-directory" = wd;
             } else |err| log.warn("ignoring invalid working-directory err={}", .{err});
         }
-        if (self.title) |v| config.title = try alloc.dupeZ(u8, v);
+        if (self.title) |v| config.title = try alloc.dupeSentinel(u8, v, 0);
     }
 };
 
@@ -337,7 +337,7 @@ fn className(buf: *[64:0]u16) ![:0]const u16 {
     var session: c.DWORD = 0;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session).toBool()) session = 0;
     var utf8: [64]u8 = undefined;
-    const name = try std.fmt.bufPrint(&utf8, "GhosttyIpc_{d}", .{session});
+    const name = try std.mem.print(&utf8, "GhosttyIpc_{d}", .{session});
     const n = try std.unicode.utf8ToUtf16Le(buf, name);
     buf[n] = 0;
     return buf[0..n :0];
@@ -454,7 +454,7 @@ fn launch(
     defer if (class_arg) |v| alloc.free(v);
     switch (target) {
         .class => |v| {
-            class_arg = try std.fmt.allocPrint(alloc, "--class={s}", .{v});
+            class_arg = try alloc.print("--class={s}", .{v});
             try argv.append(alloc, class_arg.?);
         },
         .detect => {},

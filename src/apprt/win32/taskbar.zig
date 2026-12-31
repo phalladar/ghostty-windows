@@ -224,9 +224,9 @@ pub fn commandFinished(window: *Window, value: apprt.Action.Value(.command_finis
         var buf: [256]u8 = undefined;
         const duration = value.duration.round(std.time.ns_per_ms);
         const body = if (value.exit_code) |code|
-            std.fmt.bufPrint(&buf, "Command took {f} and exited with code {d}.", .{ duration, code }) catch return
+            std.mem.print(&buf, "Command took {f} and exited with code {d}.", .{ duration, code }) catch return
         else
-            std.fmt.bufPrint(&buf, "Command took {f}.", .{duration}) catch return;
+            std.mem.print(&buf, "Command took {f}.", .{duration}) catch return;
         notify(app, title, body);
     }
 }

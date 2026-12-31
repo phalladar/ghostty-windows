@@ -83,7 +83,7 @@ fn runInner(alloc: Allocator, stderr: *std.Io.Writer) !u8 {
     const path = try configpkg.preferredDefaultFilePath(alloc);
     defer alloc.free(path);
 
-    if (comptime builtin.os.tag == .windows) return try runWindows(alloc, stderr, path);
+    if (comptime builtin.target.os.tag == .windows) return try runWindows(alloc, stderr, path);
 
     const command = internal_os.getConfigEditCommand(alloc, path, .{ .default_editor = .failure }) catch |err| {
         switch (err) {

@@ -258,7 +258,7 @@ pub fn gotoTab(self: *Window, tab: apprt.action.GotoTab) bool {
         .next => if (current < total - 1) current + 1 else 0,
         .last => total - 1,
         _ => n: {
-            const n = std.math.cast(usize, @intFromEnum(tab)) orelse return false;
+            const n = std.math.cast(usize, @backingInt(tab)) orelse return false;
             if (n == 0) return false;
             break :n @min(n - 1, total - 1);
         },
@@ -452,7 +452,7 @@ pub fn transferTab(self: *Window, index: usize, target: *Window, at: usize) bool
 pub fn setTabTitle(self: *Window, surface: *Surface, title: [:0]const u8) !void {
     const index = self.tabIndex(surface) orelse return;
     const alloc = self.app.core_app.alloc;
-    const copy: ?[:0]const u8 = if (title.len == 0) null else try alloc.dupeZ(u8, title);
+    const copy: ?[:0]const u8 = if (title.len == 0) null else try alloc.dupeSentinel(u8, title, 0);
     const tab = &self.tabs.items[index];
     if (tab.title_override) |v| alloc.free(v);
     tab.title_override = copy;
@@ -707,7 +707,7 @@ pub fn toggleSplitZoom(self: *Window, surface: *Surface) bool {
 
 pub fn setTitleOverride(self: *Window, title: [:0]const u8) !void {
     const alloc = self.app.core_app.alloc;
-    const copy: ?[:0]const u8 = if (title.len == 0) null else try alloc.dupeZ(u8, title);
+    const copy: ?[:0]const u8 = if (title.len == 0) null else try alloc.dupeSentinel(u8, title, 0);
     if (self.title_override) |v| alloc.free(v);
     self.title_override = copy;
     self.refreshTitle();

@@ -70,7 +70,7 @@ fn dir(
 
     // First check the env var. On Windows we treat `APPDATA` (config) and
     // `LOCALAPPDATA` (cache, state) as fallbacks for the XDG variables.
-    const env = switch (builtin.os.tag) {
+    const env = switch (builtin.target.os.tag) {
         .windows => env: {
             const xdg: []const u8 = environ_map.get(internal_opts.env) orelse "";
             if (xdg.len > 0) break :env xdg;
@@ -139,7 +139,7 @@ test "cache directory paths" {
     const testing = std.testing;
     const io = testing.io;
     const alloc = testing.allocator;
-    const mock_home = if (builtin.os.tag == .windows) "C:\\Users\\test" else "/Users/test";
+    const mock_home = if (builtin.target.os.tag == .windows) "C:\\Users\\test" else "/Users/test";
     var environ_map = try testing.environ.createMap(alloc);
     defer environ_map.deinit();
 
@@ -189,7 +189,7 @@ test "fallback when xdg env empty" {
         defer environ_map.deinit();
         const temp_home = "/tmp/ghostty-test-home";
         try environ_map.put("HOME", temp_home);
-        if (builtin.os.tag == .windows) {
+        if (builtin.target.os.tag == .windows) {
             try environ_map.put("USERPROFILE", temp_home);
             _ = environ_map.swapRemove("APPDATA");
             _ = environ_map.swapRemove("LOCALAPPDATA");
@@ -231,7 +231,7 @@ test "fallback when xdg env empty and subdir" {
         defer environ_map.deinit();
         const temp_home = "/tmp/ghostty-test-home";
         try environ_map.put("HOME", temp_home);
-        if (builtin.os.tag == .windows) {
+        if (builtin.target.os.tag == .windows) {
             try environ_map.put("USERPROFILE", temp_home);
             _ = environ_map.swapRemove("APPDATA");
             _ = environ_map.swapRemove("LOCALAPPDATA");
@@ -254,7 +254,7 @@ test "fallback when xdg env empty and subdir" {
 }
 
 test "windows known folder env vars" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
 
     const testing = std.testing;
     const io = testing.io;

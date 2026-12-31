@@ -5,19 +5,19 @@ State of this machine on 2026-09-22 (re-check with the commands below):
 | Item                                                                         | Status                                                                                                                 |
 | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | Windows 11 Home 10.0.26200, i9-13900K, 64 GB, RTX 4090 (driver 32.0.16.1664) | OK                                                                                                                     |
-| Zig                                                                          | **not installed**; `winget` offers `zig.zig` 0.16.0, which matches `minimum_zig_version` in `build.zig.zon`            |
+| Zig                                                                          | **not installed**; `winget` offers `zig.zig` 0.17.0, which matches `minimum_zig_version` in `build.zig.zon`            |
 | Visual Studio Build Tools 2022 (17.14)                                       | installed, **but without the C++ toolset and without a Windows 10/11 SDK** (only the 8.1 kit and .NET SDK are present) |
 | PowerShell 7.6, Git 2.54, winget, Python (miniconda)                         | OK                                                                                                                     |
 | pandoc                                                                       | absent (only needed for `-Demit-docs`; docs default to off without it)                                                 |
 
 ## 1. Install the toolchain (one time)
 
-### Zig 0.16.0
+### Zig 0.17.0
 
 ```powershell
-winget install --id zig.zig --exact --version 0.16.0
+winget install --id zig.zig --exact --version 0.17.0
 # open a new shell, then:
-zig version   # must print 0.16.0
+zig version   # must print 0.17.0
 ```
 
 winget puts a `zig.exe` shim in `%LOCALAPPDATA%\Microsoft\WinGet\Links`,

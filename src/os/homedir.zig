@@ -11,7 +11,7 @@ const Error = error{
 /// Determine the home directory for the currently executing user. This
 /// is generally an expensive process so the value should be cached.
 pub inline fn home(io: std.Io, environ_map: *const std.process.Environ.Map, buf: []u8) !?[]const u8 {
-    return switch (builtin.os.tag) {
+    return switch (builtin.target.os.tag) {
         .linux, .freebsd, .macos => try homeUnix(io, environ_map, buf),
         .windows => homeWindows(environ_map, buf) catch return error.BufferTooSmall,
 
@@ -31,7 +31,7 @@ fn homeUnix(io: std.Io, environ_map: *const std.process.Environ.Map, buf: []u8) 
     }
 
     // On macOS: [NSFileManager defaultManager].homeDirectoryForCurrentUser.path
-    if (builtin.os.tag == .macos) {
+    if (builtin.target.os.tag == .macos) {
         const NSFileManager = objc.getClass("NSFileManager").?;
         const manager = NSFileManager.msgSend(objc.Object, objc.sel("defaultManager"), .{});
         const homeURL = manager.getProperty(objc.Object, "homeDirectoryForCurrentUser");
@@ -93,7 +93,7 @@ fn trimSpace(input: []const u8) []const u8 {
 
 pub fn hasHomePrefix(path: []const u8) bool {
     if (std.mem.startsWith(u8, path, "~/")) return true;
-    return builtin.os.tag == .windows and std.mem.startsWith(u8, path, "~\\");
+    return builtin.target.os.tag == .windows and std.mem.startsWith(u8, path, "~\\");
 }
 
 pub const ExpandError = error{
@@ -112,7 +112,7 @@ pub fn expandHome(
     path: []const u8,
     buf: []u8,
 ) ExpandError![]const u8 {
-    return switch (builtin.os.tag) {
+    return switch (builtin.target.os.tag) {
         .linux, .freebsd, .macos, .windows => try expandHomeDir(io, environ_map, path, buf),
 
         // iOS doesn't have a user-writable home directory
@@ -143,7 +143,7 @@ fn expandHomeDir(
 }
 
 test "expandHome windows" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
 
     const testing = std.testing;
     var environ_map = std.process.Environ.Map.init(testing.allocator);
@@ -152,7 +152,7 @@ test "expandHome windows" {
     try environ_map.put("HOMEDRIVE", "D:");
     try environ_map.put("HOMEPATH", "\\other");
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectEqualStrings(
         "C:\\Users\\test\\fonts\\a.ttf",
         try expandHome(testing.io, &environ_map, "~\\fonts\\a.ttf", &buf),
@@ -172,14 +172,14 @@ test "expandHome windows" {
 }
 
 test "expandHomeDir" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     const testing = std.testing;
     const io = testing.io;
     const allocator = testing.allocator;
     var environ_map = try testing.environ.createMap(testing.allocator);
     defer environ_map.deinit();
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const home_dir = try expandHomeDir(io, &environ_map, "~/", &buf);
     // Joining the home directory `~` with the path `/`
     // the result should end with a separator here. (e.g. `/home/user/`)
