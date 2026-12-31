@@ -598,3 +598,18 @@ pub const WINDOWCOMPOSITIONATTRIBDATA = extern struct {
 };
 pub const SetWindowCompositionAttribute = *const fn (HWND, *const WINDOWCOMPOSITIONATTRIBDATA) callconv(.winapi) BOOL;
 pub extern "kernel32" fn GetProcAddress(module: HINSTANCE, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
+
+pub const WM_SIZING: UINT = 0x0214;
+pub const WMSZ_LEFT: WPARAM = 1;
+pub const WMSZ_TOP: WPARAM = 3;
+pub const WMSZ_TOPLEFT: WPARAM = 4;
+pub const WMSZ_TOPRIGHT: WPARAM = 5;
+pub const WMSZ_BOTTOMLEFT: WPARAM = 7;
+
+pub const WM_DROPFILES: UINT = 0x0233;
+pub const HDROP = *opaque {};
+pub extern "shell32" fn DragAcceptFiles(hwnd: HWND, accept: BOOL) callconv(.winapi) void;
+pub extern "shell32" fn DragQueryFileW(drop: HDROP, index: UINT, buf: ?[*]u16, len: UINT) callconv(.winapi) UINT;
+pub extern "shell32" fn DragFinish(drop: HDROP) callconv(.winapi) void;
+
+pub extern "winmm" fn mciSendStringW(command: LPCWSTR, result: ?[*]u16, len: UINT, callback: ?HWND) callconv(.winapi) DWORD;

@@ -138,8 +138,23 @@ pub fn create(
         try config.env.map.put(arena, "GHOSTTY_QUICK_TERMINAL", "1");
     }
 
+    // As on macOS, a new quick terminal starts with the configured size.
+    const font_points: ?f32 = points: {
+        if (!app.config.@"window-inherit-font-size") break :points null;
+        const p = parent_surface orelse if (window.quick) null else app.core_app.focusedSurface();
+        break :points if (p) |v| v.font_size.points else null;
+    };
+
     try self.core_surface.init(alloc, &config, app.core_app, app, self);
     self.initialized = true;
+    if (font_points) |points| if (points != self.core_surface.font_size.points) {
+        var font_size = self.core_surface.font_size;
+        font_size.points = points;
+        self.core_surface.setFontSize(font_size) catch |err| {
+            log.warn("error inheriting font size err={}", .{err});
+        };
+    };
+    c.DragAcceptFiles(hwnd, .TRUE);
     log.debug("core surface initialized", .{});
 
     self.updateSize();
@@ -834,6 +849,31 @@ fn textContent(contents: []const apprt.ClipboardContent) ?[:0]const u8 {
     return null;
 }
 
+/// Paste the paths of dropped files, through the same checks as a paste.
+fn dropFiles(self: *Surface, drop: c.HDROP) !void {
+    const alloc = self.app.core_app.alloc;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(alloc);
+
+    for (0..c.DragQueryFileW(drop, 0xFFFFFFFF, null, 0)) |i| {
+        const len = c.DragQueryFileW(drop, @intCast(i), null, 0);
+        const wide = try alloc.alloc(u16, len + 1);
+        defer alloc.free(wide);
+        const n = c.DragQueryFileW(drop, @intCast(i), wide.ptr, len + 1);
+        const path = try clipboard.pasteTextFromUtf16(alloc, wide[0..n]);
+        defer alloc.free(path);
+        if (text.items.len > 0) try text.append(alloc, ' ');
+        try clipboard.appendQuotedPath(alloc, &text, path);
+    }
+    if (text.items.len == 0) return;
+
+    const contents = [_]terminal.clipboard.Content{.{ .mime = "text/plain", .data = text.items }};
+    self.completeClipboard(.{ .paste = .standard }, .{
+        .contents = &contents,
+        .available = &.{"text/plain"},
+    }, text.items);
+}
+
 fn completeClipboard(
     self: *Surface,
     req: apprt.ClipboardRequest,
@@ -1197,6 +1237,13 @@ pub fn wndProc(
 
         c.WM_CHAR => {
             if (!self.key_down_pending and !self.ime_state.dedup.skip(@truncate(wparam), c.GetMessageTime())) self.charMessage(@truncate(wparam));
+            return 0;
+        },
+
+        c.WM_DROPFILES => {
+            const drop: c.HDROP = @ptrFromInt(wparam);
+            defer c.DragFinish(drop);
+            self.dropFiles(drop) catch |err| log.warn("error dropping files err={}", .{err});
             return 0;
         },
 

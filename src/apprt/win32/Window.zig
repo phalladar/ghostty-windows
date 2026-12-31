@@ -796,10 +796,39 @@ pub fn applyChrome(self: *Window, chrome: Chrome) void {
     log.debug("window chrome dark={} caption={?x} text={?x}", .{ chrome.dark, chrome.caption, chrome.text });
 }
 
+fn playBell(self: *Window) !void {
+    const config = &self.app.config;
+    const path: []const u8 = switch (config.@"bell-audio-path" orelse return) {
+        inline else => |v| v,
+    };
+    const volume: u32 = @intFromFloat(std.math.clamp(config.@"bell-audio-volume", 0, 1) * 1000);
+
+    // The previous sound is closed first, so a new bell starts it over.
+    _ = c.mciSendStringW(L("close ghostty_bell"), null, 0, null);
+    const alloc = self.app.core_app.alloc;
+    const open = try alloc.print("open \"{s}\" type mpegvideo alias ghostty_bell", .{path});
+    defer alloc.free(open);
+    try sendMci(alloc, open);
+    const set = try alloc.print("setaudio ghostty_bell volume to {d}", .{volume});
+    defer alloc.free(set);
+    try sendMci(alloc, set);
+    try sendMci(alloc, "play ghostty_bell");
+}
+
+fn sendMci(alloc: std.mem.Allocator, command: []const u8) !void {
+    const wide = try std.unicode.utf8ToUtf16LeAllocZ(alloc, command);
+    defer alloc.free(wide);
+    const code = c.mciSendStringW(wide.ptr, null, 0, null);
+    if (code == 0) return;
+    log.warn("mci command failed code={d} command={s}", .{ code, command });
+    return error.MciFailed;
+}
+
 pub fn ringBell(self: *Window) void {
     const hwnd = self.hwnd orelse return;
     const features = self.app.config.@"bell-features";
-    if (features.system or features.audio) _ = c.MessageBeep(c.MB_OK);
+    if (features.system) _ = c.MessageBeep(c.MB_OK);
+    if (features.audio) self.playBell() catch |err| log.warn("error playing bell audio err={}", .{err});
     if (c.GetForegroundWindow() == hwnd) return;
     if (features.attention) {
         const info: c.FLASHWINFO = .{
@@ -1259,6 +1288,39 @@ fn handleClose(self: *Window) void {
     if (self.hwnd) |hwnd| _ = c.DestroyWindow(hwnd);
 }
 
+/// Limit a manual resize to whole cells, for window-step-resize.
+fn snapSize(self: *const Window, edge: c.WPARAM, rect: *c.RECT) void {
+    const hwnd = self.hwnd orelse return;
+    const surface = self.activeSurface() orelse return;
+    const cell = surface.core_surface.size.cell;
+    if (cell.width == 0 or cell.height == 0) return;
+    var current: c.RECT = .{};
+    if (!c.GetWindowRect(hwnd, &current).toBool()) return;
+
+    const w = snapLength(current.right - current.left, rect.right - rect.left, @intCast(cell.width));
+    const h = snapLength(current.bottom - current.top, rect.bottom - rect.top, @intCast(cell.height));
+    switch (edge) {
+        c.WMSZ_LEFT, c.WMSZ_TOPLEFT, c.WMSZ_BOTTOMLEFT => rect.left = rect.right - w,
+        else => rect.right = rect.left + w,
+    }
+    switch (edge) {
+        c.WMSZ_TOP, c.WMSZ_TOPLEFT, c.WMSZ_TOPRIGHT => rect.top = rect.bottom - h,
+        else => rect.bottom = rect.top + h,
+    }
+}
+
+fn snapLength(current: i32, wanted: i32, step: i32) i32 {
+    return current + @divTrunc(wanted - current, step) * step;
+}
+
+test "window step resize" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(i32, 800), snapLength(800, 809, 10));
+    try testing.expectEqual(@as(i32, 810), snapLength(800, 815, 10));
+    try testing.expectEqual(@as(i32, 800), snapLength(800, 791, 10));
+    try testing.expectEqual(@as(i32, 780), snapLength(800, 775, 10));
+}
+
 pub fn confirmClose(hwnd: ?c.HWND) bool {
     return dialogs.confirmClose(hwnd, .surface);
 }
@@ -1293,6 +1355,12 @@ pub fn wndProc(
         },
 
         c.WM_ENTERSIZEMOVE => self.sizing = true,
+
+        c.WM_SIZING => if (self.app.config.@"window-step-resize") {
+            self.snapSize(wparam, @ptrFromInt(@as(usize, @bitCast(lparam))));
+            return 1;
+        },
+
         c.WM_EXITSIZEMOVE => {
             self.sizing = false;
             if (self.quick) quickpkg.resized(self.app, self);

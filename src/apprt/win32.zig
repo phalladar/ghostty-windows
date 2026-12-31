@@ -18,4 +18,5 @@ test {
     _ = @import("win32/CommandPalette.zig");
     _ = @import("win32/quick.zig");
     _ = @import("win32/SplitView.zig");
+    _ = @import("win32/Window.zig");
 }
