@@ -1007,7 +1007,9 @@ jobs:
           exit 1
 
       - name: Build
-        run: zig build -Dapp-runtime=win32 -Doptimize=ReleaseFast
+        # Without a baseline CPU the exe uses the instructions of the runner (such
+        # as AVX-512) and crashes at startup on other PCs.
+        run: zig build -Dapp-runtime=win32 -Doptimize=ReleaseFast -Dcpu=baseline
 
       - name: Upload ghostty.exe
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
