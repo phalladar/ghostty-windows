@@ -248,7 +248,6 @@ fn supported(action: input.Binding.Action) bool {
         .toggle_background_opacity,
         .toggle_secure_input,
         .toggle_tab_overview,
-        .toggle_window_decorations,
         .undo,
         => false,
         else => true,

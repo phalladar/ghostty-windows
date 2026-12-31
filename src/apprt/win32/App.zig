@@ -116,7 +116,7 @@ pub fn init(
 
     try core_app.updateConfig(self, &self.config);
 
-    _ = try Window.create(self);
+    if (self.config.@"initial-window") _ = try Window.create(self);
     if (!self.config._diagnostics.empty()) self.postToSelf(WM_GHOSTTY_CONFIG_ERRORS);
 }
 
@@ -716,6 +716,11 @@ pub fn performAction(
         .toggle_command_palette => {
             const surface = targetSurface(target) orelse return false;
             return surface.window.palette.toggle(surface.window);
+        },
+
+        .toggle_window_decorations => {
+            const surface = targetSurface(target) orelse return false;
+            surface.window.toggleDecorations();
         },
 
         .readonly => {

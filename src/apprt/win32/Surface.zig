@@ -632,7 +632,11 @@ fn mouseMove(self: *Surface, wparam: c.WPARAM, lparam: c.LPARAM) void {
     const y: i16 = @bitCast(c.hiword(lparam));
     const pos: apprt.CursorPos = .{ .x = @floatFromInt(x), .y = @floatFromInt(y) };
     if (pos.x == self.cursor_pos.x and pos.y == self.cursor_pos.y) return;
+    // The first position only means that we appeared below the mouse.
+    const moved = self.cursor_pos.x >= 0;
     self.cursor_pos = pos;
+    if (moved and !self.focused and self.mouse_buttons == 0 and
+        self.app.config.@"focus-follows-mouse") self.window.focusFollowsMouse(self);
     if (!self.initialized) return;
     if (self.mouse_buttons == 0) self.scrollbar.hover(self, x);
     self.core_surface.cursorPosCallback(pos, mouseMods(wparam)) catch |err| {

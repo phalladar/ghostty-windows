@@ -17,6 +17,7 @@ const log = std.log.scoped(.win32);
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
 const style = c.WS_OVERLAPPEDWINDOW | c.WS_CLIPCHILDREN;
 const ex_style: c.DWORD = 0;
+const ws_caption: c.DWORD = 0x00C00000;
 const default_columns = 80;
 const default_rows = 24;
 const cascade_step = 32;
@@ -113,7 +114,7 @@ fn createHost(app: *App) !*Window {
         ex_style,
         App.window_class_name,
         L("Ghostty"),
-        style,
+        if (app.config.@"window-decoration" == .none) style & ~ws_caption else style,
         c.CW_USEDEFAULT,
         c.CW_USEDEFAULT,
         c.CW_USEDEFAULT,
@@ -321,7 +322,7 @@ fn tearOffTab(self: *Window, index: usize, drop: ?c.POINT, grab: i32) bool {
     if (index >= self.tabs.items.len) return false;
     const dpi = c.GetDpiForWindow(hwnd);
     var frame: c.RECT = .{};
-    _ = c.AdjustWindowRectExForDpi(&frame, style, .FALSE, ex_style, dpi);
+    _ = c.AdjustWindowRectExForDpi(&frame, currentStyle(hwnd), .FALSE, ex_style, dpi);
 
     if (self.tabs.items.len == 1) {
         const pt = drop orelse return false;
@@ -339,7 +340,7 @@ fn spawnWindow(self: *Window, index: usize, drop: ?c.POINT, grab: i32, live: boo
     if (index >= self.tabs.items.len) return null;
     const dpi = c.GetDpiForWindow(hwnd);
     var frame: c.RECT = .{};
-    _ = c.AdjustWindowRectExForDpi(&frame, style, .FALSE, ex_style, dpi);
+    _ = c.AdjustWindowRectExForDpi(&frame, currentStyle(hwnd), .FALSE, ex_style, dpi);
 
     const content = self.contentRect(self.tabs.items.len);
     const target = createHost(self.app) catch |err| {
@@ -467,6 +468,13 @@ pub fn setTabTitle(self: *Window, surface: *Surface, title: [:0]const u8) !void 
 pub fn surfaceTitleChanged(self: *Window, surface: *Surface) void {
     self.tab_bar.invalidate();
     if (self.activeSurface() == surface) self.refreshTitle();
+}
+
+/// Focus the split below the mouse, only if we are the active window.
+pub fn focusFollowsMouse(self: *Window, surface: *Surface) void {
+    if (c.GetForegroundWindow() != self.hwnd or self.palette.active) return;
+    const child = surface.hwnd orelse return;
+    _ = c.SetFocus(child);
 }
 
 pub fn surfaceFocused(self: *Window, surface: *Surface) void {
@@ -776,6 +784,26 @@ pub fn toggleMaximize(self: *Window) void {
     _ = c.ShowWindow(hwnd, if (c.IsZoomed(hwnd).toBool()) c.SW_RESTORE else c.SW_MAXIMIZE);
 }
 
+pub fn toggleDecorations(self: *Window) void {
+    const hwnd = self.hwnd orelse return;
+    if (self.fullscreen_saved) |*saved| {
+        const bits: usize = @bitCast(saved.style);
+        saved.style = @bitCast(bits ^ @as(usize, ws_caption));
+        return;
+    }
+    const bits: usize = @bitCast(c.GetWindowLongPtrW(hwnd, c.GWL_STYLE));
+    _ = c.SetWindowLongPtrW(hwnd, c.GWL_STYLE, @bitCast(bits ^ @as(usize, ws_caption)));
+    _ = c.SetWindowPos(
+        hwnd,
+        null,
+        0,
+        0,
+        0,
+        0,
+        c.SWP_NOMOVE | c.SWP_NOSIZE | c.SWP_NOZORDER | c.SWP_NOACTIVATE | c.SWP_FRAMECHANGED,
+    );
+}
+
 pub fn toggleFullscreen(self: *Window) void {
     const hwnd = self.hwnd orelse return;
     if (self.fullscreen_saved) |saved| {
@@ -937,26 +965,40 @@ fn place(self: *Window, prev: ?*Window) void {
     const monitor = c.MonitorFromWindow(anchor, c.MONITOR_DEFAULTTONEAREST) orelse return;
     var info: c.MONITORINFO = .{};
     if (!c.GetMonitorInfoW(monitor, &info).toBool()) return;
-    const work = info.rcWork;
+    var work = info.rcWork;
     w = @min(w, work.right - work.left);
     h = @min(h, work.bottom - work.top);
 
     var x = rect.left;
     var y = rect.top;
-    if (prev) |p| if (p.hwnd) |prev_hwnd| {
+    if (prev) |p| {
         var prev_rect: c.RECT = .{};
-        if (c.GetWindowRect(prev_hwnd, &prev_rect).toBool()) {
+        const prev_hwnd = p.hwnd orelse hwnd;
+        if (prev_hwnd != hwnd and c.GetWindowRect(prev_hwnd, &prev_rect).toBool()) {
             const step: i32 = @intCast(@divTrunc(cascade_step * dpi, 96));
             x = prev_rect.left + step;
             y = prev_rect.top + step;
             if (x + w > work.right) x = work.left;
             if (y + h > work.bottom) y = work.top;
         }
-    };
+    } else if (config.@"window-position-x" != null and config.@"window-position-y" != null) {
+        // Relative to the primary monitor, whose origin is always zero.
+        const primary = c.MonitorFromPoint(.{ .x = 0, .y = 0 }, c.MONITOR_DEFAULTTONEAREST) orelse return;
+        if (!c.GetMonitorInfoW(primary, &info).toBool()) return;
+        work = info.rcWork;
+        x = work.left + config.@"window-position-x".?;
+        y = work.top + config.@"window-position-y".?;
+    }
     x = @max(work.left, @min(x, work.right - w));
     y = @max(work.top, @min(y, work.bottom - h));
 
     _ = c.SetWindowPos(hwnd, null, x, y, w, h, c.SWP_NOZORDER | c.SWP_NOACTIVATE);
+}
+
+/// The style of the window, which changes with the window decorations.
+fn currentStyle(hwnd: c.HWND) c.DWORD {
+    const bits: usize = @bitCast(c.GetWindowLongPtrW(hwnd, c.GWL_STYLE));
+    return @truncate(bits);
 }
 
 fn outerSize(hwnd: c.HWND, width: u32, height: u32) c.POINT {
@@ -964,7 +1006,7 @@ fn outerSize(hwnd: c.HWND, width: u32, height: u32) c.POINT {
         .right = @intCast(@min(width, std.math.maxInt(i32))),
         .bottom = @intCast(@min(height, std.math.maxInt(i32))),
     };
-    _ = c.AdjustWindowRectExForDpi(&rect, style, .FALSE, ex_style, c.GetDpiForWindow(hwnd));
+    _ = c.AdjustWindowRectExForDpi(&rect, currentStyle(hwnd), .FALSE, ex_style, c.GetDpiForWindow(hwnd));
     return .{ .x = rect.right - rect.left, .y = rect.bottom - rect.top };
 }
 
