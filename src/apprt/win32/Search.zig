@@ -91,6 +91,8 @@ pub fn start(self: *Search, surface: *Surface, needle: []const u8) bool {
     self.active = true;
     self.layout();
     _ = c.ShowWindow(hwnd, c.SW_SHOWNA);
+    // The first paint is lost if it waits in the queue.
+    _ = c.UpdateWindow(hwnd);
     if (needle.len > 0) edit.setText(surface.app.core_app.alloc, field, needle) catch |err| {
         log.warn("error setting search text err={}", .{err});
     };

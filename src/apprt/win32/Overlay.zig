@@ -92,6 +92,8 @@ pub fn cover(self: *Overlay, parent: c.HWND, instance: ?c.HINSTANCE) void {
         c.SWP_NOACTIVATE | c.SWP_SHOWWINDOW,
     );
     _ = c.InvalidateRect(hwnd, null, .FALSE);
+    // The first paint is lost if it waits in the queue.
+    _ = c.UpdateWindow(hwnd);
 }
 
 /// Show a text label sized to its text.
@@ -126,6 +128,7 @@ pub fn label(
     };
     _ = c.SetWindowPos(hwnd, null, x, y, w, h, c.SWP_NOACTIVATE | c.SWP_SHOWWINDOW);
     _ = c.InvalidateRect(hwnd, null, .FALSE);
+    _ = c.UpdateWindow(hwnd);
 }
 
 pub fn scale(v: i32, dpi: c.UINT) i32 {

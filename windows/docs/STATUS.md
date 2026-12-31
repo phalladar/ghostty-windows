@@ -96,6 +96,7 @@ Legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[-]` skipped (s
 - 2026-09-23 P1-02: fixed renderer wakeup — libxev IOCP Async is stateful, termio now holds `*xev.Async` (Options/Termio/stream_handler/Surface.zig:681). Never copy an xev.Async by value. Window-snapping to cells (optional step) not done.
 - 2026-09-23 P1-04: global keybinds not wired (App.keyEvent); processes whose parent ignores Ctrl+C pass that to the shell — consider SetConsoleCtrlHandler(null,FALSE) before spawn (P2-01). conhost requests win32-input-mode (?9001) — unimplemented, logged.
 - 2026-09-23 P4-03: "new tab opens in C:\Windows" needs tabs; verify in P3-02. OpenConsole.exe/conpty.dll not bundled (optional later: load conpty.dll next to exe if present).
+- 2026-12-31 Mac parity: the first paint of a layered child window is lost if it waits in the queue, so call UpdateWindow after showing one. ConPTY applies CSI 8 t to itself before Ghostty sees it; `Message.resync_size` corrects it. Closing the last window quits even with `quit-after-last-window-closed = false` (no Dock to come back from).
 
 ## User verification (2026-09-23, hand-tested on this machine)
 
@@ -115,7 +116,7 @@ Legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[-]` skipped (s
 - P5-03 / release-windows.yml: first real CI and release runs after the repo is pushed to GitHub. P5-05: clean-VM walkthrough of README-windows.md.
 - ConPTY: move make-zip.ps1's pinned default from 1.25.260710002-preview to the first stable 1.25 on NuGet.
 - Flaky hang: two ghostty-test.exe runs hung during parallel work on 2026-09-22/23, both `-Dtest-filter=windows` while other agents spawned processes; likely a ConPTY test not answering ESC[6n (see P4-03 Gotchas). Full suites passed 4x since; find the test before relying on CI.
-- Not in plan yet: COLR emoji rendering, win32-input-mode, unfocused-split dimming, WinRT toasts, global hotkeys, code signing, winget, ARM64.
+- Not in plan yet: COLR emoji rendering, win32-input-mode, WinRT toasts, global hotkeys, code signing, winget, ARM64.
 
 ## Phase summaries (one line when a phase completes)
 
