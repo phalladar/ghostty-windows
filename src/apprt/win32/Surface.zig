@@ -1507,7 +1507,11 @@ pub fn wndProc(
             return 0;
         },
 
-        c.WM_SETCURSOR => if (c.loword(lparam) == c.HTCLIENT) {
+        // A child window, such as the scrollbar, asks its parent first. Without
+        // an answer it shows its own cursor.
+        c.WM_SETCURSOR => if (wparam != @intFromPtr(hwnd)) {
+            return 0;
+        } else if (c.loword(lparam) == c.HTCLIENT) {
             _ = c.SetCursor(self.currentCursor());
             return 1;
         },
