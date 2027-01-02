@@ -7,8 +7,8 @@ const clipboard = @import("clipboard.zig");
 
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
 
-/// Sent to the parent with the virtual key in wparam. The parent returns
-/// non-zero if it handled the key.
+/// Sent to the parent with the wparam and lparam of WM_KEYDOWN. The parent
+/// returns non-zero if it handled the key.
 pub const WM_GHOSTTY_EDIT_KEY = c.WM_APP + 0x70;
 
 pub const WM_COMMAND: c.UINT = 0x0111;
@@ -87,7 +87,7 @@ fn wndProc(
     switch (msg) {
         c.WM_KEYDOWN => if (GetParent(hwnd)) |parent| {
             // The parent may destroy us, so don't touch anything after this.
-            if (SendMessageW(parent, WM_GHOSTTY_EDIT_KEY, wparam, 0) != 0) return 0;
+            if (SendMessageW(parent, WM_GHOSTTY_EDIT_KEY, wparam, lparam) != 0) return 0;
         },
         // The field beeps for control characters that it doesn't use.
         c.WM_CHAR => switch (wparam) {

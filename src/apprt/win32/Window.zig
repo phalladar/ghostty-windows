@@ -526,6 +526,13 @@ pub fn setTransitions(self: *Window, enabled: bool) void {
     _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_TRANSITIONS_FORCEDISABLED, &disabled, @sizeOf(c.BOOL));
 }
 
+/// Hide the window without an effect on the focus or the mouse capture.
+pub fn setCloaked(self: *Window, cloaked: bool) void {
+    const hwnd = self.hwnd orelse return;
+    const value: c.BOOL = if (cloaked) .TRUE else .FALSE;
+    _ = c.DwmSetWindowAttribute(hwnd, c.DWMWA_CLOAK, &value, @sizeOf(c.BOOL));
+}
+
 fn presentActive(self: *Window, timeout_ms: u32) void {
     if (self.active >= self.tabs.items.len) return;
     const tab = &self.tabs.items[self.active];

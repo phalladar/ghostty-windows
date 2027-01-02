@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const windows = @import("windows.zig");
 
 /// Search for "cmd" in the PATH and return the absolute path. This will
 /// always allocate if there is a non-null result. The caller must free the
@@ -34,6 +35,18 @@ pub fn expand(
         @memcpy(path_buf[search_path.len + 1 ..][0..cmd.len], cmd);
         path_buf[path_len] = 0;
         const full_path = path_buf[0..path_len :0];
+
+        if (comptime builtin.target.os.tag == .windows) {
+            // Programs from the Microsoft Store are aliases in PATH that
+            // can be started but not opened. Their attributes can be read.
+            var wide: [std.Io.Dir.max_path_bytes:0]u16 = undefined;
+            const len = std.unicode.wtf8ToWtf16Le(&wide, full_path) catch continue;
+            wide[len] = 0;
+            const attrs = windows.exp.kernel32.GetFileAttributesW(wide[0..len :0].ptr);
+            if (attrs == windows.INVALID_FILE_ATTRIBUTES or
+                attrs & windows.FILE_ATTRIBUTE_DIRECTORY != 0) continue;
+            return try alloc.dupe(u8, full_path);
+        }
 
         // Stat it
         const f = std.Io.Dir.cwd().openFile(

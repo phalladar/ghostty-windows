@@ -20,11 +20,13 @@ const tab_padding = 10;
 const close_size = 16;
 const glyph_size = 8;
 const dot_size = 8;
-const zoom_size = 10;
+const zoom_size = 12;
+const zoom_button_size = 20;
 /// Narrower tabs don't show their shortcut.
 const min_shortcut_width = 120;
 
 const COLOR_HIGHLIGHT: c_int = 13;
+const COLOR_HIGHLIGHTTEXT: c_int = 14;
 extern "user32" fn GetSysColor(index: c_int) callconv(.winapi) c.COLORREF;
 extern "user32" fn GetDoubleClickTime() callconv(.winapi) c.UINT;
 
@@ -33,7 +35,10 @@ font: ?c.HFONT = null,
 hover: ?Hit = null,
 tracking: bool = false,
 drag: ?Drag = null,
+/// Where a tab that is dragged from another window would go. Its place is left
+/// open and shows the title of the tab.
 drop_hint: ?usize = null,
+drop_from: ?*Window = null,
 overlay: bool = false,
 /// The last click on a tab, to notice a double click.
 click: ?Click = null,
@@ -184,6 +189,8 @@ pub fn updateFont(self: *TabBar) void {
 const Layout = struct {
     tab_width: i32,
     count: usize,
+    /// The tabs and the open place for a dragged one.
+    slots: usize,
     height: i32,
     dpi: c.UINT,
 
@@ -195,9 +202,10 @@ const Layout = struct {
         const h = rect.bottom - rect.top;
         const count = bar.window().tabs.items.len;
         const avail = @max(0, rect.right - rect.left - h);
-        const n: i32 = @intCast(@max(count, 1));
+        const slots = count + @intFromBool(bar.drop_hint != null);
+        const n: i32 = @intCast(@max(slots, 1));
         const w = std.math.clamp(@divTrunc(avail, n), scale(min_tab_width, dpi), scale(max_tab_width, dpi));
-        return .{ .tab_width = w, .count = count, .height = h, .dpi = dpi };
+        return .{ .tab_width = w, .count = count, .slots = slots, .height = h, .dpi = dpi };
     }
 
     fn tab(self: Layout, i: usize) c.RECT {
@@ -218,12 +226,14 @@ const Layout = struct {
 
     fn zoomIn(self: Layout, t: c.RECT) c.RECT {
         const r = self.closeIn(t);
-        const size = r.right - r.left;
-        return .{ .left = r.left - size, .top = r.top, .right = r.left, .bottom = r.bottom };
+        const size = scale(zoom_button_size, self.dpi);
+        const right = r.left - scale(4, self.dpi);
+        const top = @divTrunc(self.height - size, 2);
+        return .{ .left = right - size, .top = top, .right = right, .bottom = top + size };
     }
 
     fn new(self: Layout) c.RECT {
-        const left = self.tab_width * @as(i32, @intCast(self.count));
+        const left = self.tab_width * @as(i32, @intCast(self.slots));
         return .{ .left = left, .top = 0, .right = left + self.height, .bottom = self.height };
     }
 
@@ -295,7 +305,8 @@ fn draw(self: *TabBar, hdc: c.HDC, rect: c.RECT) void {
     const dragged = self.draggedIndex();
     for (0..layout.count) |i| {
         if (dragged) |d| if (d == i) continue;
-        self.drawTab(hdc, palette, layout, i, layout.tab(i));
+        const slot = if (self.drop_hint) |hint| i + @intFromBool(i >= hint) else i;
+        self.drawTab(hdc, palette, layout, i, layout.tab(slot));
     }
 
     const new = layout.new();
@@ -303,12 +314,7 @@ fn draw(self: *TabBar, hdc: c.HDC, rect: c.RECT) void {
     if (new_hovered) fill(hdc, new, palette.hover);
     cross(hdc, new, if (new_hovered) palette.text else palette.text_inactive, scale(10, layout.dpi), true);
 
-    if (self.drop_hint) |i| {
-        const x = std.math.clamp(layout.tab_width * @as(i32, @intCast(i)), 1, @max(1, rect.right - 2));
-        const half = @max(1, scale(1, layout.dpi));
-        const inset = @divTrunc(layout.height, 6);
-        fill(hdc, .{ .left = x - half, .top = inset, .right = x + half, .bottom = layout.height - inset }, palette.text);
-    }
+    if (self.drop_hint) |i| self.drawDropHint(hdc, layout, layout.tab(i));
 
     if (dragged) |i| {
         const d = self.drag.?;
@@ -320,6 +326,20 @@ fn draw(self: *TabBar, hdc: c.HDC, rect: c.RECT) void {
             .bottom = layout.height,
         });
     }
+}
+
+fn drawDropHint(self: *TabBar, hdc: c.HDC, layout: Layout, r: c.RECT) void {
+    fill(hdc, r, GetSysColor(COLOR_HIGHLIGHT));
+    const app = self.window().app;
+    const from = self.drop_from orelse return;
+    if (!alive(app, from) or from.active >= from.tabs.items.len) return;
+    const alloc = app.core_app.alloc;
+    const wide = std.unicode.utf8ToUtf16LeAlloc(alloc, from.tabTitle(from.active)) catch return;
+    defer alloc.free(wide);
+    const padding = scale(tab_padding, layout.dpi);
+    var text_rect: c.RECT = .{ .left = r.left + padding, .top = r.top, .right = r.right - padding, .bottom = r.bottom };
+    _ = c.SetTextColor(hdc, GetSysColor(COLOR_HIGHLIGHTTEXT));
+    _ = c.DrawTextW(hdc, wide.ptr, @intCast(wide.len), &text_rect, c.DT_SINGLELINE | c.DT_VCENTER | c.DT_NOPREFIX | c.DT_END_ELLIPSIS);
 }
 
 fn drawTab(self: *TabBar, hdc: c.HDC, palette: Palette, layout: Layout, i: usize, r: c.RECT) void {
@@ -353,8 +373,9 @@ fn drawTab(self: *TabBar, hdc: c.HDC, palette: Palette, layout: Layout, i: usize
             .zoom => |idx| idx == i,
             else => false,
         } else false;
-        if (zoom_hovered) fill(hdc, zoom, palette.separator);
-        shrink(hdc, zoom, if (active) GetSysColor(COLOR_HIGHLIGHT) else palette.text_inactive, scale(zoom_size, layout.dpi));
+        // Filled, so that it looks like a button on any background.
+        fill(hdc, zoom, if (zoom_hovered) GetSysColor(COLOR_HIGHLIGHT) else palette.separator);
+        shrink(hdc, zoom, if (zoom_hovered) GetSysColor(COLOR_HIGHLIGHTTEXT) else palette.text, scale(zoom_size, layout.dpi));
         text_rect.right = zoom.left - scale(4, layout.dpi);
     }
     if (layout.tab_width >= scale(min_shortcut_width, layout.dpi)) {
@@ -659,9 +680,11 @@ fn floatTo(self: *TabBar, pt: c.POINT) void {
     const target = windowUnder(app, pt, float_hwnd);
     const at = if (target) |t| t.tab_bar.dropIndex(pt) else null;
     const next = if (at != null) target else null;
-    if (f.target) |old| if (old != next and alive(app, old)) old.tab_bar.setDropHint(null);
+    if (f.target) |old| if (old != next and alive(app, old)) old.tab_bar.setDropHint(null, null);
+    // The dragged window would cover the place where the tab goes.
+    if ((f.target == null) != (next == null)) f.window.setCloaked(next != null);
     f.target = next;
-    if (next) |t| t.tab_bar.setDropHint(at);
+    if (next) |t| t.tab_bar.setDropHint(at, f.window);
 }
 
 fn windowUnder(app: *App, pt: c.POINT, skip: c.HWND) ?*Window {
@@ -687,8 +710,9 @@ pub fn topUnder(pt: c.POINT, skip: ?c.HWND) ?c.HWND {
     return null;
 }
 
-pub fn setDropHint(self: *TabBar, hint: ?usize) void {
+pub fn setDropHint(self: *TabBar, hint: ?usize, from: ?*Window) void {
     const hwnd = self.hwnd orelse return;
+    self.drop_from = from;
     if (std.meta.eql(self.drop_hint, hint)) return;
     self.drop_hint = hint;
     if (hint != null and !c.IsWindowVisible(hwnd).toBool()) {
@@ -742,7 +766,7 @@ pub fn dropIndex(self: *TabBar, pt: c.POINT) ?usize {
         if (pt.y < r.top - h or pt.y >= r.bottom + @divTrunc(h, 2)) return null;
         const layout = Layout.init(self) orelse return null;
         const w = @max(layout.tab_width, 1);
-        const slot: usize = @intCast(@divTrunc(@max(0, pt.x - r.left) + @divTrunc(w, 2), w));
+        const slot: usize = @intCast(@divTrunc(@max(0, pt.x - r.left), w));
         return @min(slot, count);
     };
     var r: c.RECT = .{};
@@ -777,19 +801,22 @@ fn endFloat(self: *TabBar, d: Drag, f: Float, commit: bool) void {
     var hint: ?usize = null;
     if (f.target) |t| if (alive(app, t)) {
         hint = t.tab_bar.drop_hint;
-        t.tab_bar.setDropHint(null);
+        t.tab_bar.setDropHint(null, null);
     };
     if (!alive(app, f.window)) return;
     const float = f.window;
     const float_hwnd = float.hwnd.?;
-    const index = float.tabIndex(d.surface) orelse return;
+    const index = float.tabIndex(d.surface) orelse return float.setCloaked(false);
     if (float != home) float.setTransitions(true);
 
     if (!commit) {
         if (float == home) {
+            float.setCloaked(false);
             _ = c.SetWindowPos(float_hwnd, null, f.home.left, f.home.top, 0, 0, c.SWP_NOSIZE | c.SWP_NOZORDER | c.SWP_NOACTIVATE);
         } else if (alive(app, home)) {
-            _ = float.transferTab(index, home, d.origin);
+            if (!float.transferTab(index, home, d.origin)) float.setCloaked(false);
+        } else {
+            float.setCloaked(false);
         }
         return;
     }
@@ -801,6 +828,7 @@ fn endFloat(self: *TabBar, d: Drag, f: Float, commit: bool) void {
             return;
         }
     };
+    float.setCloaked(false);
     _ = c.SetForegroundWindow(float_hwnd);
 }
 
@@ -923,6 +951,7 @@ pub fn wndProc(
         c.WM_NCDESTROY => {
             self.drag = null;
             self.drop_hint = null;
+            self.drop_from = null;
             _ = c.SetWindowLongPtrW(hwnd, c.GWLP_USERDATA, 0);
             if (self.font) |f| _ = c.DeleteObject(f);
             self.font = null;

@@ -18,6 +18,17 @@ pub fn translate(
     return translateState(action, wparam, lp, hkl, &keystate, buf);
 }
 
+/// A key press to look up in the key bindings, without its text. Getting the
+/// text would change the state of dead keys.
+pub fn translateBinding(wparam: c.WPARAM, lparam: c.LPARAM, hkl: ?c.HKL) input.KeyEvent {
+    var keystate: [256]u8 = undefined;
+    if (!c.GetKeyboardState(&keystate).toBool()) keystate = @splat(0);
+    var buf: [0]u8 = .{};
+    var event = translateState(.release, wparam, @bitCast(lparam), hkl, &keystate, &buf);
+    event.action = .press;
+    return event;
+}
+
 fn actionFor(msg: c.UINT, lp: usize) ?input.Action {
     return switch (msg) {
         c.WM_KEYDOWN, c.WM_SYSKEYDOWN => if (lp & (1 << 30) != 0) .repeat else .press,

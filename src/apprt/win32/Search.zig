@@ -10,6 +10,7 @@ const Surface = @import("Surface.zig");
 const TabBar = @import("TabBar.zig");
 const c = @import("c.zig");
 const edit = @import("edit.zig");
+const keypkg = @import("key.zig");
 
 const log = std.log.scoped(.win32);
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
@@ -352,7 +353,20 @@ fn searchNow(self: *Search) void {
     self.perform(.{ .search = needle });
 }
 
-fn key(self: *Search, vk: c.WPARAM) bool {
+/// The direction that a key binding steps in, if it is one for that. The
+/// terminal doesn't get the keys while the field has the focus.
+fn bindingStep(set: *const input.Binding.Set, event: input.KeyEvent) ?input.Binding.Action.NavigateSearch {
+    const entry = set.getEvent(event) orelse return null;
+    return switch (entry.value_ptr.*) {
+        .leaf => |leaf| switch (leaf.action) {
+            .navigate_search => |v| v,
+            else => null,
+        },
+        else => null,
+    };
+}
+
+fn key(self: *Search, vk: c.WPARAM, lparam: c.LPARAM) bool {
     switch (vk) {
         c.VK_RETURN => {
             const previous = c.GetKeyState(c.VK_SHIFT) < 0;
@@ -370,7 +384,12 @@ fn key(self: *Search, vk: c.WPARAM) bool {
                 _ = c.SetFocus(surface.hwnd);
             }
         },
-        else => return false,
+        else => {
+            const surface = self.surface orelse return false;
+            const event = keypkg.translateBinding(vk, lparam, c.GetKeyboardLayout(0));
+            const step = bindingStep(&surface.app.config.keybind.set, event) orelse return false;
+            self.perform(.{ .navigate_search = step });
+        },
     }
     return true;
 }
@@ -533,7 +552,7 @@ pub fn wndProc(
             self.slideStep(hwnd);
             return 0;
         },
-        edit.WM_GHOSTTY_EDIT_KEY => return @intFromBool(self.key(wparam)),
+        edit.WM_GHOSTTY_EDIT_KEY => return @intFromBool(self.key(wparam, lparam)),
         edit.WM_COMMAND => switch (c.hiword(@bitCast(wparam))) {
             edit.EN_CHANGE => {
                 self.changed(hwnd);
@@ -560,6 +579,21 @@ pub fn wndProc(
         else => {},
     }
     return c.DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+test "search field key bindings" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var set: input.Binding.Set = .{};
+    defer set.deinit(alloc);
+    try set.putFlags(alloc, .{ .key = .{ .physical = .f3 } }, .{ .navigate_search = .next }, .{ .performable = true });
+    try set.putFlags(alloc, .{ .key = .{ .physical = .f3 }, .mods = .{ .shift = true } }, .{ .navigate_search = .previous }, .{ .performable = true });
+    try set.put(alloc, .{ .key = .{ .physical = .f4 } }, .{ .new_tab = {} });
+
+    try testing.expectEqual(.next, bindingStep(&set, .{ .key = .f3 }));
+    try testing.expectEqual(.previous, bindingStep(&set, .{ .key = .f3, .mods = .{ .shift = true } }));
+    try testing.expectEqual(null, bindingStep(&set, .{ .key = .f4 }));
+    try testing.expectEqual(null, bindingStep(&set, .{ .key = .key_a }));
 }
 
 test "search bar corners" {
